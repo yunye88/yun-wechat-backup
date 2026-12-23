@@ -64,9 +64,41 @@ def _sanitize(name: str, limit: int = 40) -> str:
     return (name or "未命名")[:limit]
 
 
+_LINK_TAG = re.compile(r"<wc_custom_link\b([^>]*)>(.*?)</wc_custom_link>", re.S | re.I)
+_HREF_ATTR = re.compile(r'href\s*=\s*"([^"]*)"', re.I)
+_ANY_TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>")
+
+
+def _xml_text(text: str) -> str:
+    """把微信 content 里的内部标签转成人话，避免导出后看见一堆尖括号。
+
+    <wc_custom_link href="URL">查看服务须知</wc_custom_link>
+      -> 查看服务须知（URL）
+    其余标签直接抹掉。
+    """
+    s = str(text or "")
+    if "<" not in s and "&lt;" not in s:
+        return s
+    # 微信有些系统消息里标签本身是转义过的，先还原成尖括号再处理
+    s = (s.replace("&lt;", "<").replace("&gt;", ">")
+          .replace("&quot;", '"').replace("&apos;", "'"))
+
+    def _repl(m):
+        href = _HREF_ATTR.search(m.group(1))
+        label = _ANY_TAG.sub("", m.group(2)).strip()
+        if href:
+            url = href.group(1).strip()
+            return "%s（%s）" % (label, url) if label else url
+        return label
+
+    s = _LINK_TAG.sub(_repl, s)
+    s = _ANY_TAG.sub(" ", s)
+    return s.replace("&amp;", "&")
+
+
 def _squash(text: str, limit: int = 0) -> str:
     """把多行文本压成一行，用于表格和标题。"""
-    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    text = re.sub(r"\s+", " ", _xml_text(text)).strip()
     if limit and len(text) > limit:
         text = text[:limit] + "…"
     return text
@@ -159,97 +191,584 @@ def _write_csv(path: Path, conv_ids: list[int], con, convs, names, self_wxid, em
 _HTML_HEAD = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title>
+<title>__TITLE__</title>
 <style>
-  :root {{
-    color-scheme: light;
-    --ink: #1c1c1e; --ink-2: #6b6b70; --line: #e5e5ea;
-    --bg: #fbfbfd; --card: #ffffff; --accent: #4a47bf; --self: #f0f0ff;
-  }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0; padding: 0 0 64px;
-    font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI",
-          "Microsoft YaHei", Roboto, sans-serif;
-    color: var(--ink); background: var(--bg);
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: #f5f5f5; color: #191919;
+    font: 15px/1.6 "Microsoft YaHei", "PingFang SC", -apple-system,
+          BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
-  }}
-  .page {{ max-width: 860px; margin: 0 auto; padding: 0 20px; }}
-  header.top {{
-    padding: 56px 0 28px; border-bottom: 1px solid var(--line); margin-bottom: 32px;
-  }}
-  h1 {{ font-size: 34px; line-height: 1.2; font-weight: 600; margin: 0 0 8px;
-        letter-spacing: -0.02em; }}
-  .meta {{ color: var(--ink-2); font-size: 13px; }}
-  .meta b {{ color: var(--ink); font-weight: 500; }}
-  section.conv {{ margin: 0 0 40px; }}
-  h2 {{
-    font-size: 20px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em;
-    position: sticky; top: 0; background: var(--bg); padding: 12px 0 6px; z-index: 2;
-  }}
-  .conv-sub {{ color: var(--ink-2); font-size: 12px; margin-bottom: 12px; }}
-  table {{ width: 100%; border-collapse: collapse; background: var(--card);
-           border-radius: 12px; overflow: hidden;
-           box-shadow: 0 0 0 1px var(--line); }}
-  td {{ padding: 9px 14px; vertical-align: top; font-size: 14px;
-        border-top: 1px solid var(--line); }}
-  tr:first-child td {{ border-top: 0; }}
-  tr.self td {{ background: var(--self); }}
-  td.t {{ width: 128px; color: var(--ink-2); font-size: 12px; white-space: nowrap;
-          font-variant-numeric: tabular-nums; }}
-  td.who {{ width: 132px; color: var(--accent); font-size: 13px; font-weight: 500;
-            word-break: break-all; }}
-  td.body {{ white-space: pre-wrap; word-break: break-word; }}
-  td.body .ph {{ color: var(--ink-2); font-style: normal; }}
-  footer {{ margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--line);
-            color: var(--ink-2); font-size: 12px; text-align: center; }}
-  @media print {{
-    body {{ background: #fff; }} h2 {{ position: static; }}
-    table {{ box-shadow: 0 0 0 1px #ddd; }}
-  }}
-</style></head><body><div class="page">
-<header class="top">
-  <h1>{title}</h1>
-  <div class="meta">账号 <b>{account}</b>　·　{nconvs} 个会话　·　{nmsgs} 条消息　·
-    导出时间 <b>{stamp}</b></div>
-</header>
+  }
+  /* ---------- 顶栏 ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(245,245,245,.94);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    border-bottom: 1px solid #e4e4e4;
+    padding: 13px 20px 12px;
+  }
+  .topbar h1 { margin: 0 0 3px; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .topbar .meta { font-size: 12px; color: #8c8c8c; }
+  .topbar .meta b { color: #4a4a4a; font-weight: 500; }
+
+  .wrap { max-width: 840px; margin: 0 auto; padding: 6px 0 90px; }
+
+  .convhead {
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 26px 20px 8px;
+  }
+  .convhead b { font-size: 15px; font-weight: 600; }
+  .convhead span { font-size: 12px; color: #9a9a9a; }
+
+  /* ---------- 日期 / 时间分隔 ---------- */
+  .day { text-align: center; margin: 26px 0 12px; }
+  .day span {
+    display: inline-block; background: #d8d8d8; color: #fff;
+    font-size: 12px; line-height: 1; padding: 5px 9px; border-radius: 4px;
+  }
+  .time { text-align: center; margin: 16px 0 10px; }
+  .time span { font-size: 12px; color: #b4b4b4; }
+
+  /* ---------- 消息行 ---------- */
+  .msg {
+    display: flex; gap: 10px; padding: 4px 20px;
+    align-items: flex-start;
+  }
+  .msg.me { flex-direction: row-reverse; }
+  .msg.cont { padding-top: 1px; }
+
+  .ava {
+    flex: 0 0 38px; width: 38px; height: 38px; border-radius: 5px;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 16px; font-weight: 600; line-height: 1;
+    user-select: none; overflow: hidden;
+  }
+  .msg.cont .ava { visibility: hidden; }
+
+  .col { max-width: min(74%, 560px); display: flex; flex-direction: column; }
+  .msg.me .col { align-items: flex-end; }
+
+  .nick { font-size: 12px; color: #8f8f8f; margin: 1px 0 4px 2px; }
+  .msg.cont .nick { visibility: hidden; height: 0; margin: 0; overflow: hidden; }
+
+  .bubble {
+    position: relative; background: #fff; border-radius: 6px;
+    padding: 8px 12px; font-size: 15px; line-height: 1.58;
+    white-space: pre-wrap; word-break: break-word;
+    box-shadow: 0 1px 2px rgba(0,0,0,.045);
+  }
+  .bubble::before {
+    content: ""; position: absolute; top: 11px; left: -4px;
+    width: 9px; height: 9px; background: inherit;
+    transform: rotate(45deg); border-radius: 2px;
+  }
+  .msg.me .bubble { background: #95ec69; }
+  .msg.me .bubble::before { left: auto; right: -4px; }
+  .msg.cont .bubble::before { display: none; }
+
+  /* ---------- 系统提示 ---------- */
+  .sys { text-align: center; margin: 14px 20px; }
+  .sys span {
+    display: inline-block; background: #e3e3e3; color: #8f8f8f;
+    font-size: 12px; padding: 4px 10px; border-radius: 4px;
+  }
+
+  /* ---------- 图片 / 视频 ---------- */
+  .imgcard, .vidcard {
+    position: relative; background: #e6e6e6; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 6px; color: #a2a2a2;
+    font-size: 12px; overflow: hidden;
+    box-shadow: 0 1px 2px rgba(0,0,0,.05);
+  }
+  .imgcard svg, .vidcard svg { width: 30px; height: 30px; opacity: .75; }
+  .vidcard .dur {
+    position: absolute; right: 6px; bottom: 6px;
+    background: rgba(0,0,0,.45); color: #fff; font-size: 11px;
+    padding: 1px 5px; border-radius: 3px;
+  }
+  .playbtn {
+    position: absolute; width: 44px; height: 44px; border-radius: 50%;
+    background: rgba(0,0,0,.35); display: flex;
+    align-items: center; justify-content: center;
+  }
+  .playbtn svg { width: 20px; height: 20px; opacity: 1; color: #fff; }
+
+  /* ---------- 语音 ---------- */
+  .bubble.voice {
+    display: flex; align-items: center; gap: 8px;
+    min-width: 84px; padding: 9px 12px;
+  }
+  .bubble.voice svg { width: 17px; height: 17px; color: #5b5b5b; flex: none; }
+  .msg.me .bubble.voice svg { transform: scaleX(-1); }
+  .bubble.voice i { font-style: normal; font-size: 13px; color: #7a7a7a; }
+  .bubble.voip { display: flex; align-items: center; gap: 8px; }
+  .bubble.voip svg { width: 18px; height: 18px; color: #5b5b5b; flex: none; }
+  .bubble.voip span { font-size: 14px; }
+
+  /* ---------- 文件 / 链接 / 卡片 ---------- */
+  .card {
+    background: #fff; border-radius: 6px; padding: 12px 13px;
+    width: 268px; max-width: 100%;
+    box-shadow: 0 1px 2px rgba(0,0,0,.05);
+    display: flex; gap: 11px; align-items: flex-start;
+  }
+  .msg.me .card { background: #fff; }
+  .ficon {
+    flex: 0 0 38px; width: 38px; height: 46px; border-radius: 3px;
+    background: #eef1f6; color: #4a6fa5; display: flex;
+    align-items: center; justify-content: center;
+    font-size: 9px; font-weight: 700; letter-spacing: -.02em;
+  }
+  .fmeta { min-width: 0; }
+  .fname {
+    font-size: 14px; line-height: 1.35; margin-bottom: 3px;
+    overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; word-break: break-all;
+  }
+  .fsize { font-size: 12px; color: #a0a0a0; }
+
+  .linkcard {
+    background: #fff; border-radius: 6px; width: 288px; max-width: 100%;
+    padding: 12px 13px; box-shadow: 0 1px 2px rgba(0,0,0,.05);
+  }
+  .linkcard .lt { font-size: 14px; line-height: 1.4; margin-bottom: 5px; }
+  .linkcard .ld {
+    font-size: 12px; color: #9a9a9a; line-height: 1.45;
+    margin-bottom: 8px; overflow: hidden; display: -webkit-box;
+    -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
+  .linkcard .ls {
+    font-size: 11px; color: #b0b0b0; padding-top: 7px;
+    border-top: 1px solid #f0f0f0;
+  }
+
+  .minicard {
+    background: #fff; border-radius: 6px; width: 232px; max-width: 100%;
+    padding: 11px 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05);
+    display: flex; gap: 10px; align-items: center;
+  }
+  .minicard .mt { font-size: 13px; line-height: 1.35; }
+  .minicard .ms { font-size: 11px; color: #a0a0a0; margin-top: 2px; }
+  .minicard .mico {
+    flex: 0 0 34px; width: 34px; height: 34px; border-radius: 7px;
+    background: #f2f2f4; display: flex; align-items: center;
+    justify-content: center; color: #8e8e93;
+  }
+  .minicard .mico svg { width: 19px; height: 19px; }
+
+  /* 红包 / 转账 */
+  .paycard {
+    width: 232px; max-width: 100%; border-radius: 6px; overflow: hidden;
+    background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.05);
+  }
+  .paycard .phead {
+    padding: 14px 13px 12px; display: flex; gap: 11px; align-items: center;
+  }
+  .paycard .pico {
+    flex: 0 0 34px; width: 34px; height: 34px; border-radius: 7px;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 17px;
+  }
+  .paycard .pico.rp { background: #e2503e; }
+  .paycard .pico.tf { background: #f0a02a; }
+  .paycard .ptxt { min-width: 0; }
+  .paycard .p1 { font-size: 14px; }
+  .paycard .p2 { font-size: 11px; color: #a0a0a0; margin-top: 2px; }
+  .paycard .pfoot {
+    border-top: 1px solid #f2f2f2; padding: 8px 13px;
+    font-size: 11px; color: #b0b0b0;
+  }
+
+  /* 表情 */
+  .sticker {
+    width: 100px; height: 100px; border-radius: 6px; background: #ececec;
+    display: flex; align-items: center; justify-content: center;
+    color: #a8a8a8; font-size: 12px; flex-direction: column; gap: 4px;
+  }
+  .sticker svg { width: 28px; height: 28px; }
+
+  /* 引用 */
+  .quote { font-size: 14px; }
+  .quote .qbox {
+    background: rgba(0,0,0,.045); border-radius: 4px;
+    padding: 7px 9px; margin-bottom: 6px; font-size: 13px; color: #6e6e6e;
+  }
+  .msg.me .quote .qbox { background: rgba(0,0,0,.05); }
+
+  /* 转发 */
+  .fwd { font-size: 14px; }
+  .fwd .ft { margin-bottom: 5px; }
+  .fwd .fl { font-size: 12px; color: #8f8f8f; padding-top: 6px; border-top: 1px solid #eee; }
+
+  /* 位置 */
+  .loc { font-size: 14px; }
+  .loc .la { font-size: 12px; color: #8f8f8f; margin-top: 4px; }
+
+  .placeholder { color: #9a9a9a; font-size: 14px; }
+
+  footer {
+    margin: 40px 20px 0; padding-top: 16px; border-top: 1px solid #e2e2e2;
+    text-align: center; font-size: 12px; color: #a8a8a8;
+  }
+
+  /* 大文件渲染优化：只用 paint containment，避免高度估算造成空隙 */
+  .msg, .day, .time, .sys { contain: paint; }
+
+  /* ---------- 深色 ---------- */
+  @media (prefers-color-scheme: dark) {
+    body { background: #111; color: #e6e6e6; }
+    .topbar { background: rgba(17,17,17,.94); border-bottom-color: #262626; }
+    .topbar .meta { color: #7d7d7d; }
+    .topbar .meta b { color: #b9b9b9; }
+    .convhead span, .time span, .nick { color: #6e6e6e; }
+    .day span { background: #2f2f2f; color: #b9b9b9; }
+    .sys span { background: #232323; color: #8a8a8a; }
+    .bubble { background: #2c2c2e; box-shadow: none; }
+    .msg.me .bubble { background: #3eb575; color: #07240f; }
+    .imgcard, .vidcard, .sticker { background: #232325; color: #6e6e6e; }
+    .card, .linkcard, .minicard, .paycard { background: #1e1e20; box-shadow: none; }
+    .linkcard .ls { border-top-color: #2a2a2c; }
+    .paycard .pfoot { border-top-color: #2a2a2c; }
+    .fname, .linkcard .lt { color: #e6e6e6; }
+    .ficon { background: #26282c; color: #7f9dc4; }
+    .minicard .mico { background: #26262a; color: #8a8a8e; }
+    .quote .qbox { background: rgba(255,255,255,.07); color: #9d9d9d; }
+    footer { border-top-color: #242424; color: #6e6e6e; }
+  }
+
+  @media print {
+    body { background: #fff; }
+    .topbar { position: static; background: #fff; }
+    .msg, .day, .time, .sys { content-visibility: visible; }
+    .ava { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .bubble, .msg.me .bubble { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+  @media (max-width: 560px) {
+    .col { max-width: calc(100% - 96px); }
+    .msg { padding: 4px 12px; }
+    .card, .linkcard { width: 100%; }
+  }
+</style></head><body>
+<div class="topbar">
+  <h1>__TITLE__</h1>
+  <div class="meta">账号 <b>__ACCOUNT__</b> · __NCONV__ 个会话 · __NMSG__ 条消息 · 导出于 <b>__STAMP__</b></div>
+</div>
+<div class="wrap">
 """
+
+
+
+# ---------------------------------------------------------------- 写 HTML（微信风格）
+_WD = "一二三四五六日"
+
+_AVA_COLORS = ["#5b8def", "#7c6cf0", "#e0699b", "#e08a3c",
+               "#3fa97a", "#3f9fb2", "#9a6fd6", "#c2673f"]
+
+_ICON = {
+    "image": '<path d="M4 5h16v14H4z" fill="none" stroke="currentColor" stroke-width="1.7"/>'
+             '<circle cx="9" cy="10" r="1.7" fill="currentColor"/>'
+             '<path d="M5 17l4.5-4.5 3 3L16 12l4 4" fill="none" stroke="currentColor" '
+             'stroke-width="1.7" stroke-linejoin="round"/>',
+    "video": '<path d="M5 6h14v12H5z" fill="none" stroke="currentColor" stroke-width="1.7"/>'
+             '<path d="M10 9.5l5 2.5-5 2.5z" fill="currentColor"/>',
+    "play": '<path d="M8 5.5l11 6.5-11 6.5z" fill="currentColor"/>',
+    "mic": '<path d="M12 4a2.6 2.6 0 0 1 2.6 2.6v5a2.6 2.6 0 0 1-5.2 0v-5A2.6 2.6 0 0 1 12 4z" '
+           'fill="currentColor"/><path d="M6.5 11.5a5.5 5.5 0 0 0 11 0" fill="none" '
+           'stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>'
+           '<path d="M12 17v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+    "sticker": '<circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/>'
+               '<circle cx="9.2" cy="10.4" r="1" fill="currentColor"/>'
+               '<circle cx="14.8" cy="10.4" r="1" fill="currentColor"/>'
+               '<path d="M8.6 14.2a4 4 0 0 0 6.8 0" fill="none" stroke="currentColor" '
+               'stroke-width="1.6" stroke-linecap="round"/>',
+    "link": '<path d="M10.5 13.5l3-3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>'
+            '<path d="M9 15l-1 1a3.2 3.2 0 0 1-4.5-4.5l2.4-2.4A3.2 3.2 0 0 1 10.4 9" fill="none" '
+            'stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>'
+            '<path d="M15 9l1-1a3.2 3.2 0 0 1 4.5 4.5l-2.4 2.4A3.2 3.2 0 0 1 13.6 15" fill="none" '
+            'stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+    "mini": '<rect x="4.5" y="4.5" width="15" height="15" rx="3.4" fill="none" '
+            'stroke="currentColor" stroke-width="1.6"/>'
+            '<path d="M8.5 12h7M12 8.5v7" stroke="currentColor" stroke-width="1.6" '
+            'stroke-linecap="round"/>',
+    "loc": '<path d="M12 21s6.4-6.1 6.4-10.4A6.4 6.4 0 0 0 5.6 10.6C5.6 14.9 12 21 12 21z" '
+           'fill="none" stroke="currentColor" stroke-width="1.7"/>'
+           '<circle cx="12" cy="10.4" r="2.3" fill="none" stroke="currentColor" stroke-width="1.7"/>',
+    "forward": '<path d="M6 8.5h9.5M12.5 4.5l4 4-4 4" fill="none" stroke="currentColor" '
+               'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
+               '<path d="M18 15.5H8.5M11.5 19.5l-4-4 4-4" fill="none" stroke="currentColor" '
+               'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+    "phone": '<path d="M6.3 4.8h3l1.4 3.5-2 1.4a10.5 10.5 0 0 0 5.6 5.6l1.4-2 3.5 1.4v3a1.7 1.7 0 0 1-1.9 1.7C10.6 18.7 5.3 13.4 4.6 6.7a1.7 1.7 0 0 1 1.7-1.9z" '
+             'fill="currentColor"/>',
+}
+
+_MEDIA_LABEL = {
+    "image": "图片", "video": "视频", "voice": "语音", "file": "文件",
+    "link": "链接", "sticker": "表情", "location": "位置", "forward": "聊天记录",
+    "miniapp": "小程序", "app": "应用消息", "voip": "通话", "card": "名片",
+}
+
+
+def _svg(key: str, cls: str = "") -> str:
+    body = _ICON.get(key, "")
+    if not body:
+        return ""
+    c = ' class="%s"' % cls if cls else ""
+    return ('<svg%s viewBox="0 0 24 24" aria-hidden="true">%s</svg>' % (c, body))
+
+
+def _attr(content: str, name: str) -> str:
+    m = re.search(r'\b%s="([^"]*)"' % name, content or "")
+    return m.group(1) if m else ""
+
+
+def _tagtext(content: str, tag: str) -> str:
+    m = re.search(r"<%s>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</%s>" % (tag, tag),
+                  content or "", re.S)
+    return (m.group(1).strip() if m else "")
+
+
+def _day_label(ts: int) -> str:
+    try:
+        lt = time.localtime(int(ts))
+    except (ValueError, OSError):
+        return ""
+    return "%d年%d月%d日 星期%s" % (lt.tm_year, lt.tm_mon, lt.tm_mday, _WD[lt.tm_wday])
+
+
+def _ava_html(name: str) -> str:
+    ch = (name or "?").strip()[:1] or "?"
+    color = _AVA_COLORS[sum(ord(c) for c in (name or "x")) % len(_AVA_COLORS)]
+    return '<div class="ava" style="background:%s">%s</div>' % (
+        color, html.escape(ch.upper() if ch.isascii() else ch))
+
+
+def _fit(w, h, maxw=210, maxh=280):
+    try:
+        w = int(w); h = int(h)
+    except (TypeError, ValueError):
+        return (180, 136)
+    if w <= 0 or h <= 0:
+        return (180, 136)
+    r = min(maxw / w, maxh / h, 1.35)
+    return (max(72, int(w * r)), max(56, int(h * r)))
+
+
+def _dur_text(ms) -> str:
+    try:
+        s = int(ms) / 1000.0
+    except (TypeError, ValueError):
+        return ""
+    if s <= 0:
+        return ""
+    if s < 60:
+        return "%d\"" % round(s)
+    return "%d'%02d\"" % (int(s // 60), int(s % 60))
+
+
+def _bubble_inner(kind: str, content: str, text: str) -> str:
+    """按消息类型产出气泡内的 HTML。text 是可读摘要（含 [图片] 这类占位）。"""
+    c = content or ""
+    if kind == "image":
+        w, h = _fit(_attr(c, "cdnthumbwidth"), _attr(c, "cdnthumbheight"))
+        return ('<div class="imgcard" style="width:%dpx;height:%dpx">%s'
+                '<span>%s</span></div>') % (
+                    w, h, _svg("image"),
+                    html.escape(_squash(text.replace("[图片]", "").strip(), 40) or "图片"))
+
+    if kind == "video":
+        w, h = _fit(_attr(c, "cdnthumbwidth"), _attr(c, "cdnthumbheight"))
+        dur = _dur_text(_attr(c, "playlength"))
+        return ('<div class="vidcard" style="width:%dpx;height:%dpx">%s'
+                '<div class="playbtn">%s</div>%s</div>') % (
+                    w, h, _svg("video"), _svg("play"),
+                    '<span class="dur">%s</span>' % html.escape(dur) if dur else "")
+
+    if kind == "voice":
+        dur = _dur_text(_attr(c, "voicelength") or _attr(c, "length"))
+        secs = 0
+        try:
+            secs = int((_attr(c, "voicelength") or "0")) / 1000.0
+        except ValueError:
+            secs = 0
+        wpx = int(min(200, max(84, 84 + secs * 4.2)))
+        return ('<div class="bubble voice" style="width:%dpx">%s<i>%s</i></div>') % (
+            wpx, _svg("mic"), html.escape(dur or "语音"))
+
+    if kind == "sticker":
+        return '<div class="sticker">%s<span>表情</span></div>' % _svg("sticker")
+
+    if kind == "file":
+        fname = _tagtext(c, "title") or _attr(c, "title") or "文件"
+        size_raw = _attr(c, "totallen")
+        size = _human(size_raw) if size_raw else ""
+        ext = (os.path.splitext(fname)[1].lstrip(".") or "FILE").upper()[:4]
+        return ('<div class="card"><div class="ficon">%s</div>'
+                '<div class="fmeta"><div class="fname">%s</div>'
+                '<div class="fsize">%s</div></div></div>') % (
+                    html.escape(ext), html.escape(fname), html.escape(size))
+
+    if kind == "link":
+        title = _tagtext(c, "title")
+        des = _tagtext(c, "des")
+        url = _tagtext(c, "url")
+        if not title and not url:
+            return '<div class="placeholder">[链接] %s</div>' % html.escape(_squash(text, 160))
+        return ('<div class="linkcard"><div class="lt">%s</div>%s'
+                '<div class="ls">%s</div></div>') % (
+                    html.escape(_squash(title or url, 120)),
+                    '<div class="ld">%s</div>' % html.escape(_squash(des, 200)) if des else "",
+                    html.escape(_squash(url, 120)))
+
+    if kind == "miniapp":
+        title = _tagtext(c, "title") or _squash(text, 60)
+        src = _tagtext(c, "sourcedisplayname")
+        return ('<div class="minicard"><div class="mico">%s</div>'
+                '<div><div class="mt">%s</div><div class="ms">小程序%s</div></div></div>') % (
+                    _svg("mini"), html.escape(title),
+                    (" · " + html.escape(src)) if src else "")
+
+    if kind == "redpacket":
+        title = _tagtext(c, "sendertitle") or _tagtext(c, "receivertitle") or "红包"
+        des = _tagtext(c, "des") or _tagtext(c, "receivertitle")
+        return ('<div class="paycard"><div class="phead">'
+                '<div class="pico rp">¥</div><div class="ptxt">'
+                '<div class="p1">%s</div><div class="p2">%s</div></div></div>'
+                '<div class="pfoot">微信红包</div></div>') % (
+                    html.escape(title), html.escape(_squash(des, 60)))
+
+    if kind == "transfer":
+        memo = _tagtext(c, "pay_memo") or _tagtext(c, "feedesc") or "转账"
+        amt = _tagtext(c, "feedesc")
+        return ('<div class="paycard"><div class="phead">'
+                '<div class="pico tf">¥</div><div class="ptxt">'
+                '<div class="p1">%s</div><div class="p2">%s</div></div></div>'
+                '<div class="pfoot">微信转账</div></div>') % (
+                    html.escape(amt or memo), html.escape(_squash(memo, 60)))
+
+    if kind == "location":
+        name = _tagtext(c, "poiname") or _tagtext(c, "label")
+        addr = _tagtext(c, "label") or _attr(c, "label")
+        return ('<div class="bubble loc"><div>%s %s</div>%s</div>') % (
+            _svg("loc"),
+            html.escape(_squash(name, 60) or "位置"),
+            '<div class="la">%s</div>' % html.escape(_squash(addr, 80)) if addr and addr != name else "")
+
+    if kind == "forward":
+        title = _tagtext(c, "title") or "聊天记录"
+        desc = _tagtext(c, "des") or ""
+        return ('<div class="bubble fwd"><div class="ft">%s</div>'
+                '<div class="fl">%s</div></div>') % (
+                    html.escape(_squash(title, 80)),
+                    html.escape(_squash(desc, 120) or "查看转发内容"))
+
+    if kind == "quote":
+        ref = _tagtext(c, "refermsg")
+        ref = re.sub(r"<[^>]+>", " ", ref)
+        body = _tagtext(c, "title") or _squash(text, 400)
+        return ('<div class="bubble quote">%s<div>%s</div></div>') % (
+            '<div class="qbox">%s</div>' % html.escape(_squash(ref, 120)) if ref.strip() else "",
+            html.escape(body))
+
+    if kind == "voip":
+        d = _squash(text.replace("[通话]", "").strip(), 40)
+        return '<div class="bubble voip">%s<span>通话%s</span></div>' % (
+            _svg("phone"), html.escape(" " + d if d and d != "—" else ""))
+
+    # 兜底：应用消息、名片、其它类型统一走气泡，只有占位符时也留个壳
+    body = _squash(text, 400) or "[消息]"
+    return '<div class="bubble">%s</div>' % html.escape(body)
 
 
 def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
                 self_wxid, account: str, emit):
     total = sum(convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
-    nconvs = len(conv_ids)
     stamp = _fmt_time(time.time())
     done = 0
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(_HTML_HEAD.format(title=html.escape(title), account=html.escape(account or "—"),
-                                   nconvs=nconvs, nmsgs=f"{total:,}", stamp=stamp))
+        fh.write(_HTML_HEAD
+                 .replace("__TITLE__", html.escape(title))
+                 .replace("__ACCOUNT__", html.escape(account or "—"))
+                 .replace("__NCONV__", str(len(conv_ids)))
+                 .replace("__NMSG__", "{:,}".format(total))
+                 .replace("__STAMP__", stamp))
+
         for cid in conv_ids:
             meta = convs.get(cid) or {}
             conv_name = meta.get("display_name") or meta.get("username") or str(cid)
             conv_kind = CONV_KIND.get(meta.get("kind"), "会话")
-            count = meta.get("msg_count") or 0
-            fh.write('<section class="conv"><h2>%s</h2>'
-                     '<div class="conv-sub">%s　·　%s 条消息</div>'
-                     '<table><tbody>\n' % (
-                         html.escape(conv_name), conv_kind, f"{count:,}"))
+            is_group = (meta.get("kind") == "group")
+            fh.write('<div class="convhead"><b>%s</b><span>%s · %s 条</span></div>\n'
+                     % (html.escape(conv_name), conv_kind,
+                        "{:,}".format(meta.get("msg_count") or 0)))
+
+            prev_day = ""
+            prev_time = 0
+            prev_sender = None
             for row in _iter_messages(con, cid):
                 m = _shape(row, names, self_wxid)
-                cls = ' class="self"' if m["is_self"] else ""
-                body = html.escape(m["text"]) or '<span class="ph">（空）</span>'
-                if m["kind_name"] != "文字":
-                    body = '<span class="ph">%s</span>' % html.escape(m["text"])
-                fh.write('<tr%s><td class="t">%s</td><td class="who">%s</td>'
-                         '<td class="body">%s</td></tr>\n' % (
-                             cls, m["time_text"][5:16], html.escape(m["sender_name"]), body))
+                ts = m["time"] or 0
+                local_type = ((row["sub_type"] or 0) << 32) | (row["base_type"] or 0)
+                kind = kind_of(local_type)
+                day = m["time_text"][:10]
+
+                # 日期 / 时间分隔
+                if day != prev_day:
+                    fh.write('<div class="day"><span>%s</span></div>\n' % html.escape(_day_label(ts)))
+                    prev_day = day
+                    prev_time = 0
+                    prev_sender = None
+                elif ts - prev_time > 300:
+                    fh.write('<div class="time"><span>%s</span></div>\n'
+                             % html.escape(m["time_text"][11:16]))
+                    prev_sender = None
+
+                # 系统消息
+                if kind == "system" or row["base_type"] in (10000, 10002):
+                    fh.write('<div class="sys"><span>%s</span></div>\n'
+                             % html.escape(_squash(m["text"], 300)))
+                    prev_time = ts
+                    prev_sender = None
+                    done += 1
+                    if emit and done % 2000 == 0:
+                        emit(done, total)
+                    continue
+
+                cont = (m["sender"] == prev_sender and ts - prev_time <= 300)
+                cls = "msg me" if m["is_self"] else "msg"
+                if cont:
+                    cls += " cont"
+
+                raw = row["content"] or ""
+                if kind == "text" or (row["base_type"] == 1):
+                    inner = '<div class="bubble">%s</div>' % (
+                        html.escape(m["text"]) or '<div class="placeholder">（空）</div>')
+                else:
+                    inner = _bubble_inner(kind, raw, m["text"])
+
+                nick = ""
+                if is_group and not m["is_self"] and not cont:
+                    nick = '<div class="nick">%s</div>' % html.escape(m["sender_name"])
+
+                if m["is_self"]:
+                    fh.write('<div class="%s"><div class="col">%s%s</div>%s</div>\n'
+                             % (cls, nick, inner, _ava_html(m["sender_name"])))
+                else:
+                    fh.write('<div class="%s">%s<div class="col">%s%s</div></div>\n'
+                             % (cls, _ava_html(m["sender_name"]), nick, inner))
+
+                prev_time = ts
+                prev_sender = m["sender"]
                 done += 1
                 if emit and done % 2000 == 0:
                     emit(done, total)
-            fh.write("</tbody></table></section>\n")
-        fh.write('<footer>由 %s 导出　·　%s</footer></div></body></html>\n'
+
+        fh.write('<footer>由 %s 导出 · %s</footer>\n</div></body></html>\n'
                  % (APP_NAME, stamp))
     return done
+
 
 
 # ---------------------------------------------------------------- 写 TXT
