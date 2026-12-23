@@ -303,7 +303,7 @@ _HTML_HEAD = """<!doctype html>
   }
   .bubble.voice svg { width: 17px; height: 17px; color: #5b5b5b; flex: none; }
   .msg.me .bubble.voice svg { transform: scaleX(-1); }
-  .bubble.voice i { font-style: normal; font-size: 13px; color: #7a7a7a; }
+  .bubble.voice i { font-style: normal; font-size: 13px; color: inherit; opacity: .62; }
   .bubble.voip { display: flex; align-items: center; gap: 8px; }
   .bubble.voip svg { width: 18px; height: 18px; color: #5b5b5b; flex: none; }
   .bubble.voip span { font-size: 14px; }
@@ -430,6 +430,7 @@ _HTML_HEAD = """<!doctype html>
     .msg.me .bubble { background: #3eb575; color: #07240f; }
     .imgcard, .vidcard, .sticker { background: #232325; color: #6e6e6e; }
     .card, .linkcard, .minicard, .paycard { background: #1e1e20; box-shadow: none; }
+    .msg.me .card { background: #1e1e20; }
     .linkcard .ls { border-top-color: #2a2a2c; }
     .paycard .pfoot { border-top-color: #2a2a2c; }
     .fname, .linkcard .lt { color: #e6e6e6; }
