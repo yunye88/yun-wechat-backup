@@ -45,8 +45,8 @@ Windows 桌面应用。一键扫描本机微信数据 → 自动解密 → 会�
 ### 方式二：从源码运行
 
 ```bash
-git clone <本仓库地址>
-cd 云微信备份
+git clone https://github.com/yunye88/yun-wechat-backup.git
+cd yun-wechat-backup
 pip install -r requirements.txt
 python -m wxarchive.app
 ```
