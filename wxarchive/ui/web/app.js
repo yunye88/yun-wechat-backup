@@ -1,0 +1,860 @@
+/* 云微信备份 · 前端
+ *
+ * 与 Python 侧只通过 HTTP 通信：fetch 调 /api/<方法>，EventSource 收进度。
+ * 不使用 pywebview 的 js_api 桥（那条桥在 pythonnet 下会崩）。
+ */
+(() => {
+  "use strict";
+
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+
+  const S = {
+    accounts: [],
+    convs: [],
+    conv: null,
+    loading: false,
+    oldestTime: 0,
+    noMore: false,
+    view: "chats",
+    selfWxid: "",
+    stats: null,
+    exporting: false,
+    x: { scope: "all", fmt: "csv", encrypt: false },
+    lastExport: null,
+  };
+
+  const STAGE_STEP = { prepare: 1, scan: 1, keys: 2, decrypt: 3, index: 4, done: 5 };
+  const FMT_HINT = {
+    csv: "表格，Excel / WPS / Numbers 双击就能开，一行一条消息。",
+    html: "单个网页文件，带排版，适合通读和打印存档。",
+    txt: "纯文本，适合搜索、粘贴，或导入别的笔记软件。",
+    json: "结构化数据，每条消息一个对象，方便二次处理。",
+  };
+
+  /* ------------------------------------------------ 小工具 */
+  const esc = (s) => String(s == null ? "" : s)
+    .replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const fmtNum = (n) => Number(n || 0).toLocaleString("zh-CN");
+  const initial = (name) => esc(String(name || "?").trim().slice(0, 1).toUpperCase());
+
+  function highlight(text, kw) {
+    const safe = esc(text);
+    if (!kw) return safe;
+    const k = esc(kw).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return safe.replace(new RegExp(k, "gi"), (m) => `<b>${m}</b>`);
+  }
+
+  function debounce(fn, ms) {
+    let t;
+    return function (...a) {
+      clearTimeout(t);
+      t = setTimeout(() => fn.apply(this, a), ms);
+    };
+  }
+
+  function dayKey(ts) {
+    const d = new Date(ts * 1000);
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+
+  function dayLabel(ts) {
+    const d = new Date(ts * 1000);
+    const now = new Date();
+    const same = (a, b) => a.toDateString() === b.toDateString();
+    const yest = new Date(now.getTime() - 86400000);
+    if (same(d, now)) return "今天";
+    if (same(d, yest)) return "昨天";
+    const sameYear = d.getFullYear() === now.getFullYear();
+    return sameYear
+      ? `${d.getMonth() + 1}月${d.getDate()}日`
+      : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+      ta.remove();
+      return ok;
+    }
+  }
+
+  function toast(text) {
+    const el = document.createElement("div");
+    el.textContent = text;
+    el.style.cssText = [
+      "position:fixed", "left:50%", "bottom:96px", "transform:translateX(-50%)",
+      "z-index:99", "padding:9px 16px", "border-radius:999px",
+      "background:rgba(28,28,30,.92)", "color:#fff", "font-size:13px",
+      "pointer-events:none", "opacity:0", "transition:opacity .2s",
+      "backdrop-filter:blur(12px)", "max-width:80vw", "text-align:center",
+    ].join(";");
+    document.body.appendChild(el);
+    requestAnimationFrame(() => { el.style.opacity = "1"; });
+    setTimeout(() => {
+      el.style.opacity = "0";
+      setTimeout(() => el.remove(), 260);
+    }, 1600);
+  }
+
+  /* ------------------------------------------------ 通信 */
+  const api = new Proxy({}, {
+    get: (_, name) => (...args) =>
+      fetch("/api/" + name, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      })
+        .then((r) => r.json())
+        .catch((e) => ({ ok: false, error: String(e) })),
+  });
+
+  function connectEvents() {
+    const es = new EventSource("/api/events");
+    es.onmessage = (e) => {
+      try { handleEvent(JSON.parse(e.data)); } catch (_) { /* 忽略坏帧 */ }
+    };
+  }
+
+  /* ------------------------------------------------ 引导流程 */
+  const bootEl = $("#boot");
+  const introEl = $("#boot-intro");
+  const runEl = $("#boot-run");
+  const doneEl = $("#boot-done");
+
+  function showStage(which) {
+    [introEl, runEl, doneEl].forEach((el) => el.classList.add("hidden"));
+    if (which) which.classList.remove("hidden");
+  }
+
+  function setStep(n) {
+    $$("#steps .step").forEach((el) => {
+      const i = Number(el.dataset.step);
+      el.classList.toggle("active", i === n);
+      el.classList.toggle("done", i > 0 && i < n);
+    });
+  }
+
+  function setProgress(pct) {
+    pct = Math.max(0, Math.min(100, pct));
+    const ring = $("#ring");
+    if (ring) ring.style.strokeDashoffset = String(276.5 * (1 - pct / 100));
+    $("#pct").textContent = Math.round(pct) + "%";
+  }
+
+  function addLog(text, cls) {
+    const box = $("#log");
+    if (!box) return;
+    const div = document.createElement("div");
+    if (cls) div.className = cls;
+    div.textContent = text;
+    box.appendChild(div);
+    while (box.childElementCount > 300) box.removeChild(box.firstChild);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function resetRun() {
+    $("#c-contacts").textContent = "0";
+    $("#c-convs").textContent = "0";
+    $("#c-msgs").textContent = "0";
+    $("#log").innerHTML = "";
+    $("#task-text").textContent = "";
+    $("#run-sub").textContent = "";
+    $("#account-line").textContent = "";
+    setProgress(0);
+  }
+
+  async function startFlow() {
+    showStage(runEl);
+    resetRun();
+    setStep(1);
+    $("#run-title").textContent = "正在扫描微信数据目录";
+    addLog("开始扫描…");
+
+    const res = await api.scan();
+    const accounts = (res && res.accounts) || [];
+    if (!accounts.length) {
+      $("#run-title").textContent = "没有找到微信数据";
+      $("#run-sub").textContent =
+        "请确认本机装的是微信 4.x，并且至少登录过一次。扫描只在常见安装位置和 D 盘的 xwechat_files 里找。";
+      addLog("没有找到 xwechat_files", "err");
+      setProgress(0);
+      return;
+    }
+
+    const pick = accounts[0];   // 后端已按库体积降序
+    const extra = accounts.length > 1 ? `　另有 ${accounts.length - 1} 个账号未同步` : "";
+    $("#account-line").textContent =
+      `账号 ${pick.wxid}　${pick.db_count} 个库　${pick.db_size}${extra}`;
+    addLog(`找到 ${accounts.length} 个账号，选用消息量最大的 ${pick.wxid}`);
+
+    setStep(2);
+    $("#run-title").textContent = "正在取出解密密钥";
+    const r = await api.start_sync(pick.wxid, false);
+    if (r && r.ok === false) {
+      $("#run-sub").textContent = r.error || "启动失败";
+      addLog("启动失败：" + (r.error || ""), "err");
+    }
+  }
+
+  function onFinished(report) {
+    const r = report || {};
+    setStep(5);
+    setProgress(100);
+    $("#run-title").textContent = "归档完成";
+    $("#run-sub").textContent = "";
+    showStage(doneEl);
+
+    $("#done-text").textContent = r.ok
+      ? `共导入 ${fmtNum(r.messages)} 条消息、${fmtNum(r.conversations)} 个会话、` +
+        `${fmtNum(r.contacts)} 个联系人，用时 ${r.elapsed || 0} 秒。`
+      : "同步没有走完，下面是原因。已有的数据仍然可以查看。";
+
+    $("#done-counters").innerHTML = `
+      <div class="counter"><b>${fmtNum(r.contacts)}</b><span>联系人</span></div>
+      <div class="counter"><b>${fmtNum(r.conversations)}</b><span>会话</span></div>
+      <div class="counter"><b>${fmtNum(r.messages)}</b><span>消息</span></div>
+      <div class="counter"><b>${r.keys_found || 0}/${r.keys_total || 0}</b><span>密钥</span></div>`;
+
+    const warns = [];
+    if (r.error) warns.push("原因：" + r.error);
+    if (r.dbs_failed && r.dbs_failed.length) {
+      warns.push("这些库没能解密，已跳过：" + r.dbs_failed.join("、"));
+    }
+    warns.push("密钥用 Windows DPAPI 加密保存在本机，只对当前账户有效。");
+    $("#done-warn").textContent = warns.join("　");
+
+    $("#btn-enter").disabled = !(r.ok || (r.messages || 0) > 0);
+  }
+
+  /* ------------------------------------------------ 事件分发 */
+  function handleEvent(ev) {
+    if (!ev || !ev.kind) return;
+
+    // 导出相关事件在 App 里处理，和同步互不干扰
+    if (ev.kind === "export_progress") { onExportProgress(ev); return; }
+    if (ev.kind === "export_done") { onExportDone(ev.result || {}); return; }
+
+    // 同步事件只在引导页可见时才动界面
+    switch (ev.kind) {
+      case "stage": {
+        const step = STAGE_STEP[ev.key];
+        if (step) setStep(step);
+        if (ev.title) {
+          $("#run-title").textContent = ev.title;
+          addLog("▶ " + ev.title);
+        }
+        if (ev.detail) $("#run-sub").textContent = ev.detail;
+        break;
+      }
+      case "log":
+        addLog(ev.text || "");
+        break;
+      case "progress": {
+        if (ev.total) {
+          setProgress((ev.current / ev.total) * 100);
+          $("#task-text").textContent = `${fmtNum(ev.current)}/${fmtNum(ev.total)}　${ev.text || ""}`;
+        }
+        break;
+      }
+      case "subprogress":
+        if (ev.total) {
+          $("#task-text").textContent = `${fmtNum(ev.current)}/${fmtNum(ev.total)}　${ev.text || ""}`;
+        }
+        break;
+      case "count":
+        if (ev.contacts != null) $("#c-contacts").textContent = fmtNum(ev.contacts);
+        if (ev.conversations != null) $("#c-convs").textContent = fmtNum(ev.conversations);
+        if (ev.messages != null) $("#c-msgs").textContent = fmtNum(ev.messages);
+        break;
+      case "error":
+        addLog("✗ " + (ev.text || ""), "err");
+        $("#run-sub").textContent = ev.text || "";
+        break;
+      case "finished":
+        onFinished(ev.report);
+        setTimeout(async () => {
+          const s = await api.stats();
+          if (s && s.ok) S.stats = s;
+        }, 400);
+        break;
+    }
+
+    // 密钥进度藏在标题里，顺手同步到日志一侧
+    const m = /密钥就绪\s+(\d+)\/(\d+)/.exec($("#run-title").textContent || "");
+    if (m) $("#run-sub").textContent = `密钥 ${m[1]}/${m[2]}`;
+  }
+
+  /* ------------------------------------------------ 主界面 */
+  async function enterMain() {
+    document.body.classList.add("in-app");
+    bootEl.classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    await loadStats();
+    await loadConvs();
+    setView("chats");
+  }
+
+  async function loadStats() {
+    const s = await api.stats();
+    if (!s || !s.ok) return;
+    S.stats = s;
+    S.selfWxid = s.wxid || "";
+    $("#side-foot").innerHTML =
+      `<b>${fmtNum(s.messages)}</b>条消息　${fmtNum(s.conversations)} 个会话<br>` +
+      `${esc(s.account_name || s.wxid || "")}`;
+    renderScopeHint();
+  }
+
+  async function loadConvs() {
+    const kw = ($("#conv-filter").value || "").trim();
+    const res = await api.conversations(kw, 500);
+    S.convs = (res && res.ok) ? res.items : [];
+    renderConvs();
+  }
+
+  function renderConvs() {
+    const box = $("#conv-list");
+    if (!S.convs.length) {
+      box.innerHTML = '<div class="conv-empty">没有匹配的会话</div>';
+      $("#conv-count").textContent = "";
+      return;
+    }
+    box.innerHTML = S.convs.map((c) => {
+      const name = c.display_name || c.username || "";
+      const sum = c.last_summary || (c.msg_count ? `${fmtNum(c.msg_count)} 条消息` : "");
+      return `<div class="conv${S.conv && S.conv.id === c.id ? " sel" : ""}" data-id="${c.id}">
+        <div class="av">${initial(name)}</div>
+        <div class="ctx">
+          <div class="top"><div class="nm">${esc(name)}</div>
+          <div class="tm">${esc(c.time_text || "")}</div></div>
+          <div class="sub">${esc(sum)}</div>
+        </div>
+      </div>`;
+    }).join("");
+
+    $$(".conv", box).forEach((el) =>
+      el.addEventListener("click", () => openConv(Number(el.dataset.id))));
+
+    const total = S.convs.reduce((a, c) => a + (c.msg_count || 0), 0);
+    const s = S.stats || {};
+    $("#conv-count").textContent = s.conversations
+      ? `${fmtNum(s.conversations)} 个 · ${fmtNum(s.messages)} 条`
+      : `${fmtNum(S.convs.length)} 个 · ${fmtNum(total)} 条`;
+  }
+
+  async function openConv(id) {
+    const conv = S.convs.find((c) => c.id === id);
+    if (!conv) return;
+    S.conv = conv;
+    S.oldestTime = 0;
+    S.noMore = false;
+    renderConvs();
+    renderScopeHint();
+
+    $("#chat-empty").classList.add("hidden");
+    $("#chat-body").classList.remove("hidden");
+    document.body.classList.add("chat-open");
+
+    const name = conv.display_name || conv.username || "";
+    $("#chat-title").textContent = name;
+    $("#chat-sub").textContent = `${conv.kind_label || ""} · ${fmtNum(conv.msg_count)} 条消息`;
+
+    const box = $("#msg-list");
+    box.innerHTML = "";
+    box.classList.add("loading");
+
+    const kw = ($("#msg-filter").value || "").trim();
+    const res = await api.messages(id, 0, 60, kw);
+    box.classList.remove("loading");
+    renderMessages((res && res.ok) ? res.items : [], true);
+
+    const head = await api.conversation_head(id);
+    if (head && head.ok && head.item) {
+      $("#chat-sub").textContent =
+        `${head.item.kind_label || ""} · ${fmtNum(head.item.msg_count)} 条 · ${head.item.range_text || ""}`;
+    }
+    if (window.innerWidth < 900) setView("chats");
+  }
+
+  function renderMessages(items, replace) {
+    const box = $("#msg-list");
+    if (replace) box.innerHTML = "";
+    if (!items.length && replace) {
+      box.innerHTML = '<div class="conv-empty">这个会话没有可显示的消息</div>';
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    let lastDay = replace ? "" : (S.lastDay || "");
+    let prevKey = replace ? null : (S.prevKey || null);
+
+    items.forEach((m, i) => {
+      const dk = dayKey(m.time);
+      const newDay = dk !== lastDay;
+      if (newDay) {
+        const day = document.createElement("div");
+        day.className = "day";
+        day.innerHTML = `<span>${esc(dayLabel(m.time))}</span>`;
+        frag.appendChild(day);
+        lastDay = dk;
+        prevKey = null;
+      }
+
+      const key = m.is_self ? "__self" : (m.sender || "__unknown");
+      const cont = prevKey === key;
+      const next = items[i + 1];
+      const isLast = !next || next.sender !== m.sender ||
+        (m.is_self !== next.is_self) || dayKey(next.time) !== dk;
+
+      frag.appendChild(bubble(m, cont, isLast));
+      prevKey = key;
+    });
+    S.lastDay = lastDay;
+    S.prevKey = prevKey;
+
+    if (replace) {
+      box.appendChild(frag);
+      box.scrollTop = box.scrollHeight;
+    } else {
+      const prevH = box.scrollHeight;
+      box.insertBefore(frag, box.firstChild);
+      box.scrollTop = box.scrollHeight - prevH;
+    }
+    S.oldestTime = items.length ? items[0].time : S.oldestTime;
+  }
+
+  function hhmm(ts) {
+    const d = new Date(ts * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
+  const SYSTEM_KINDS = ["system", "friend_request"];
+
+  function bubble(m, cont, isLast) {
+    if (SYSTEM_KINDS.includes(m.kind)) {
+      const row = document.createElement("div");
+      row.className = "sys-row";
+      row.innerHTML = `<div class="sys-pill">${esc(m.text || "系统消息")}</div>`;
+      return row;
+    }
+
+    const el = document.createElement("div");
+    el.className = "msg" + (m.is_self ? " self" : "") + (cont ? " cont" : "");
+
+    const isPh = m.kind !== "text";
+    const who = (m.is_self || cont) ? ""
+      : `<div class="who">${esc(m.sender_name || m.sender || "")}</div>`;
+
+    el.innerHTML = `
+      <div class="av">${initial(m.sender_name || m.sender || "?")}</div>
+      <div class="wrap">
+        ${who}
+        <div class="bubble${isPh ? " ph" : ""}">${esc(m.text || "（空）")}</div>
+        ${isLast ? `<div class="mtime">${hhmm(m.time)}</div>` : ""}
+      </div>
+      <button class="copy-btn" title="复制这条消息" aria-label="复制这条消息">
+        <svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>
+      </button>`;
+
+    const btn = el.querySelector(".copy-btn");
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const line = `[${m.time_text}] ${m.sender_name || m.sender || ""}：${m.text || ""}`;
+      if (await copy(line)) {
+        btn.classList.add("done");
+        toast("已复制这一条");
+        setTimeout(() => btn.classList.remove("done"), 1400);
+      } else {
+        toast("复制失败，试试手动选中");
+      }
+    });
+
+    return el;
+  }
+
+  /* ------------------------------------------------ 视图切换 */
+  function setView(v) {
+    S.view = v;
+    $$(".sidebar-item[data-view]").forEach((b) => {
+      if (b.dataset.view === v) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    $$(".tab[data-view]").forEach((b) => {
+      if (b.dataset.view === v) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+
+    ["chats", "search", "export", "settings"].forEach((name) => {
+      const el = $("#view-" + name);
+      if (el) el.classList.toggle("hidden", name !== v);
+    });
+
+    if (v !== "chats") document.body.classList.remove("chat-open");
+    if (v === "search") setTimeout(() => $("#search-input").focus(), 60);
+    if (v === "export") { renderScopeHint(); renderFmtHint(); }
+    if (v === "settings") loadSettings();
+  }
+
+  /* ------------------------------------------------ 上滚加载 */
+  $("#msg-list").addEventListener("scroll", debounce(async function () {
+    if (!S.conv || S.loading || S.noMore) return;
+    if (this.scrollTop > 40) return;
+    S.loading = true;
+    const kw = ($("#msg-filter").value || "").trim();
+    const res = await api.messages(S.conv.id, S.oldestTime, 60, kw);
+    if (res && res.ok && res.items.length) {
+      renderMessages(res.items, false);
+      if (res.items.length < 60) S.noMore = true;
+    } else {
+      S.noMore = true;
+    }
+    S.loading = false;
+  }, 120));
+
+  $("#conv-filter").addEventListener("input", debounce(loadConvs, 220));
+  $("#msg-filter").addEventListener("input", debounce(() => {
+    if (S.conv) openConv(S.conv.id);
+  }, 320));
+
+  $("#btn-back").addEventListener("click", () => {
+    document.body.classList.remove("chat-open");
+  });
+
+  /* 复制整段 / 导出本会话 */
+  $("#btn-copy-conv").addEventListener("click", async () => {
+    if (!S.conv) return;
+    const btn = $("#btn-copy-conv");
+    btn.disabled = true;
+    btn.textContent = "整理中…";
+    const res = await api.conversation_text(S.conv.id, 1500000);
+    btn.disabled = false;
+    btn.textContent = "复制全部";
+    if (!res || !res.ok) { toast("复制失败：" + ((res && res.error) || "")); return; }
+    if (await copy(res.text)) {
+      const cut = res.chars >= 1500000 ? "（记录太长，只复制了最近 150 万字）" : "";
+      toast(`已复制 ${fmtNum(res.chars)} 字${cut}`);
+    } else {
+      toast("复制失败，试试导出成文件");
+    }
+  });
+
+  $("#btn-export-conv").addEventListener("click", () => {
+    if (!S.conv) return;
+    S.x.scope = "current";
+    setView("export");
+    reflectScope();
+  });
+
+  /* ------------------------------------------------ 搜索 */
+  $("#search-input").addEventListener("input", debounce(async function () {
+    const q = this.value.trim();
+    const box = $("#search-results");
+    const meta = $("#search-meta");
+    if (q.length < 2) {
+      box.innerHTML = '<div class="conv-empty">输入两个字以上开始搜索</div>';
+      meta.textContent = "";
+      return;
+    }
+    box.innerHTML = '<div class="conv-empty">搜索中…</div>';
+    const res = await api.search(q, 80, 0);
+    if (!res || !res.ok) {
+      box.innerHTML = `<div class="conv-empty">${esc((res && res.error) || "搜索失败")}</div>`;
+      return;
+    }
+    meta.textContent = `${fmtNum(res.items.length)} 条 · ${res.elapsed_ms} ms · ` +
+      (res.mode === "fts" ? "全文索引" : "模糊匹配");
+    if (!res.items.length) {
+      box.innerHTML = '<div class="conv-empty">没有找到</div>';
+      return;
+    }
+    box.innerHTML = res.items.map((m) => `
+      <div class="hit" data-conv="${m.conv_id}" data-time="${m.time}">
+        <div class="h-top">
+          <span>${esc(m.conv_name || "")}　·　${esc(m.sender_name || m.sender || "")}</span>
+          <span>${esc(m.time_text || "")}</span>
+        </div>
+        <div class="h-body">${highlight(m.text || "", q)}</div>
+      </div>`).join("");
+
+    $$(".hit", box).forEach((el) =>
+      el.addEventListener("click", async () => {
+        const cid = Number(el.dataset.conv);
+        if (!S.convs.find((c) => c.id === cid)) {
+          const r = await api.conversations("", 500);
+          S.convs = (r && r.ok) ? r.items : S.convs;
+        }
+        await openConv(cid);
+        setView("chats");
+      }));
+  }, 280));
+
+  /* ------------------------------------------------ 导出 */
+  function reflectScope() {
+    $$("#seg-scope button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.scope === S.x.scope)));
+    renderScopeHint();
+  }
+
+  function renderScopeHint() {
+    const hint = $("#scope-hint");
+    if (!hint) return;
+    const btnCur = $('#seg-scope button[data-scope="current"]');
+    if (btnCur) btnCur.disabled = !S.conv;
+    if (S.x.scope === "current") {
+      hint.textContent = S.conv
+        ? `只导出「${S.conv.display_name || S.conv.username}」，约 ${fmtNum(S.conv.msg_count)} 条消息。`
+        : "还没有选中会话，先在「会话」里点开一个。";
+    } else {
+      const s = S.stats || {};
+      hint.textContent = s.messages
+        ? `导出全部 ${fmtNum(s.conversations)} 个会话、${fmtNum(s.messages)} 条消息。`
+        : "导出归档里的全部会话。";
+    }
+  }
+
+  function renderFmtHint() {
+    $("#fmt-hint").textContent = FMT_HINT[S.x.fmt] || "";
+  }
+
+  $$("#seg-scope button").forEach((b) => b.addEventListener("click", () => {
+    if (b.disabled) return;
+    S.x.scope = b.dataset.scope;
+    reflectScope();
+  }));
+
+  $$("#seg-fmt button").forEach((b) => b.addEventListener("click", () => {
+    S.x.fmt = b.dataset.fmt;
+    $$("#seg-fmt button").forEach((x) =>
+      x.setAttribute("aria-pressed", String(x.dataset.fmt === S.x.fmt)));
+    renderFmtHint();
+  }));
+
+  $("#sw-encrypt").addEventListener("click", () => {
+    S.x.encrypt = !S.x.encrypt;
+    $("#sw-encrypt").setAttribute("aria-checked", String(S.x.encrypt));
+    $("#pwd-box").classList.toggle("hidden", !S.x.encrypt);
+    if (S.x.encrypt) setTimeout(() => $("#pwd").focus(), 60);
+  });
+
+  $("#btn-export").addEventListener("click", async () => {
+    if (S.exporting) return;
+
+    if (S.x.scope === "current" && !S.conv) {
+      toast("先选一个会话");
+      return;
+    }
+
+    let password = "";
+    if (S.x.encrypt) {
+      const p1 = $("#pwd").value;
+      const p2 = $("#pwd2").value;
+      if (p1.length < 6) { toast("密码至少 6 位"); $("#pwd").focus(); return; }
+      if (p1 !== p2) { toast("两次输入的密码不一致"); $("#pwd2").focus(); return; }
+      password = p1;
+    }
+
+    const ids = S.x.scope === "current" ? [S.conv.id] : null;
+    const btn = $("#btn-export");
+    btn.disabled = true;
+    btn.textContent = "导出中…";
+    S.exporting = true;
+    $("#export-result").classList.add("hidden");
+    $("#export-error").classList.add("hidden");
+    $("#export-progress").classList.remove("hidden");
+    $("#export-bar").style.width = "0%";
+    $("#export-task").textContent = "正在准备…";
+
+    const res = await api.export_start(ids, S.x.fmt, password);
+    if (!res || !res.ok) {
+      S.exporting = false;
+      btn.disabled = false;
+      btn.textContent = "开始导出";
+      $("#export-progress").classList.add("hidden");
+      showExportError((res && res.error) || "无法启动导出");
+    }
+  });
+
+  function onExportProgress(ev) {
+    if (!S.exporting) return;
+    const pct = ev.total ? (ev.current / ev.total) * 100 : 0;
+    $("#export-bar").style.width = Math.min(100, pct) + "%";
+    $("#export-task").textContent = ev.total
+      ? `${fmtNum(ev.current)} / ${fmtNum(ev.total)} 条`
+      : `已写入 ${fmtNum(ev.current)} 条`;
+  }
+
+  function onExportDone(result) {
+    S.exporting = false;
+    const btn = $("#btn-export");
+    btn.disabled = false;
+    btn.textContent = "开始导出";
+    $("#export-progress").classList.add("hidden");
+
+    if (!result || !result.ok) {
+      showExportError((result && result.error) || "导出失败");
+      return;
+    }
+
+    S.lastExport = result;
+    $("#export-bar").style.width = "100%";
+    $("#result-name").textContent = result.name;
+    const bits = [
+      `${fmtNum(result.count)} 条消息`,
+      `${fmtNum(result.conversations)} 个会话`,
+      result.size,
+      result.encrypted ? "已加密（AES-256）" : "明文",
+    ];
+    $("#result-meta").textContent = bits.join("　·　");
+    $("#export-result").classList.remove("hidden");
+    $("#export-error").classList.add("hidden");
+    if (S.x.encrypt) { $("#pwd").value = ""; $("#pwd2").value = ""; }
+  }
+
+  function showExportError(text) {
+    $("#export-error-text").textContent = text;
+    $("#export-error").classList.remove("hidden");
+    $("#export-result").classList.add("hidden");
+    $("#export-progress").classList.add("hidden");
+  }
+
+  $("#btn-open-exports").addEventListener("click", () => {
+    if (S.lastExport && S.lastExport.path) api.open_path(S.lastExport.path);
+    else api.open_path("");
+  });
+
+  /* ------------------------------------------------ 设置 */
+  async function loadSettings() {
+    await loadStats();
+    const s = S.stats || {};
+    const last = s.last_sync
+      ? new Date(s.last_sync * 1000).toLocaleString("zh-CN")
+      : "—";
+    $("#info-list").innerHTML = `
+      <div class="list-row"><span>微信账号</span><span class="t-secondary mono">${esc(s.wxid || "—")}</span></div>
+      <div class="list-row"><span>消息总数</span><span class="t-secondary mono">${fmtNum(s.messages)}</span></div>
+      <div class="list-row"><span>会话</span><span class="t-secondary mono">${fmtNum(s.conversations)}</span></div>
+      <div class="list-row"><span>联系人</span><span class="t-secondary mono">${fmtNum(s.contacts)}</span></div>
+      <div class="list-row"><span>归档库</span><span class="t-secondary mono">${esc(s.archive_size || "—")}</span></div>
+      <div class="list-row"><span>上次同步</span><span class="t-secondary">${esc(last)}</span></div>`;
+    await loadSchedule();
+  }
+
+  async function loadSchedule() {
+    const box = $("#sched-status");
+    const res = await api.schedule_status();
+    if (!res || !res.ok) {
+      box.innerHTML = `<span class="off">读取失败：${esc((res && res.error) || "")}</span>`;
+      return;
+    }
+    const on = !!res.enabled;
+    $("#sched-on").setAttribute("aria-checked", String(on));
+    if (res.interval_hours) {
+      const sel = $("#sched-interval");
+      const v = String(res.interval_hours);
+      if ([...sel.options].some((o) => o.value === v)) sel.value = v;
+    }
+    const bits = [`状态：<span class="${on ? "on" : "off"}">${on ? "已启用" : "未启用"}</span>`];
+    if (on) {
+      if (res.interval_hours) bits.push(`间隔：每 ${res.interval_hours} 小时`);
+      if (res.next_run) bits.push(`下次运行：${esc(res.next_run)}`);
+      if (res.last_run) {
+        bits.push(`上次运行：${esc(res.last_run)}` +
+          (res.last_result ? `（结果 ${esc(res.last_result)}）` : ""));
+      }
+    }
+    box.innerHTML = bits.join("<br>");
+  }
+
+  $("#sched-on").addEventListener("click", () => {
+    const cur = $("#sched-on").getAttribute("aria-checked") === "true";
+    $("#sched-on").setAttribute("aria-checked", String(!cur));
+  });
+
+  $("#btn-sched-save").addEventListener("click", async () => {
+    const btn = $("#btn-sched-save");
+    const want = $("#sched-on").getAttribute("aria-checked") === "true";
+    btn.disabled = true;
+    btn.textContent = "保存中…";
+    const interval = Number($("#sched-interval").value) || 6;
+    const res = want ? await api.schedule_enable(interval) : await api.schedule_disable();
+    btn.disabled = false;
+    btn.textContent = "保存定时设置";
+    if (!res || !res.ok) {
+      toast("保存失败：" + ((res && res.error) || "未知原因"));
+      return;
+    }
+    toast(want ? `已启用，每 ${interval} 小时自动备份一次` : "已关闭自动备份");
+    await loadSchedule();
+  });
+
+  $("#btn-sched-run").addEventListener("click", async () => {
+    const res = await api.schedule_run_now();
+    if (!res || !res.ok) {
+      toast("启动失败：" + ((res && res.error) || "任务可能还没启用"));
+      return;
+    }
+    toast("已在后台开始，稍后回来看状态");
+  });
+
+  $("#btn-resync").addEventListener("click", async () => {
+    if (!confirm("重新同步会再扫一遍微信数据，补齐新增的消息。可能需要几分钟。继续？")) return;
+    document.body.classList.remove("in-app");
+    $("#app").classList.add("hidden");
+    bootEl.classList.remove("hidden");
+    await startFlow();
+  });
+
+  $("#btn-open-data").addEventListener("click", () => api.open_data_dir());
+
+  $("#btn-enter").addEventListener("click", enterMain);
+
+  /* ------------------------------------------------ 导航绑定 */
+  $$(".sidebar-item[data-view]").forEach((b) =>
+    b.addEventListener("click", () => setView(b.dataset.view)));
+  $$(".tab[data-view]").forEach((b) =>
+    b.addEventListener("click", () => setView(b.dataset.view)));
+
+  $("#btn-scan").addEventListener("click", startFlow);
+
+  /* 快捷键：Ctrl/Cmd + K 直达搜索 */
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (document.body.classList.contains("in-app")) {
+        e.preventDefault();
+        setView("search");
+      }
+    }
+    if (e.key === "Escape" && document.body.classList.contains("chat-open")) {
+      document.body.classList.remove("chat-open");
+    }
+  });
+
+  /* ------------------------------------------------ 启动 */
+  window.addEventListener("DOMContentLoaded", async () => {
+    connectEvents();
+    const s = await api.stats();
+    if (s && s.ok && s.messages > 0) {
+      const target = (location.hash || "").replace("#", "");
+      await enterMain();
+      if (target.startsWith("conv=")) {
+        const id = Number(target.slice(5));
+        if (id) await openConv(id);
+      } else if (["chats", "search", "export", "settings"].includes(target)) {
+        setView(target);
+      }
+    } else {
+      showStage(introEl);
+    }
+  });
+})();

@@ -1,0 +1,26 @@
+# 本地数据与运行产物（一律不进仓库）
+data/
+dist/
+build/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 本地截图与测试页
+wxarchive/ui/web/test-*.html
+*.log
+
+# 可执行文件
+*.exe
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

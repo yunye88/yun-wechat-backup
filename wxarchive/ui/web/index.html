@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>云微信备份</title>
+<link rel="icon" href="assets/logo-128.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================ 图标集 ============================ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.7-3.7"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v13"/><path d="M7.5 11.5L12 16l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 19l-7-7 7-7"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5l5.2 5.2L20 7"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M3 12h18"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============================ 引导页 ============================ -->
+<div id="boot" class="boot">
+  <div class="boot-watermark" aria-hidden="true">雲</div>
+
+  <div class="boot-inner">
+    <div class="boot-brand">
+      <img class="boot-logo" src="assets/logo.png" alt="">
+      <h1 class="t-large-title">云微信备份</h1>
+      <p class="boot-lede">把微信里看不见的聊天记录，<br>变成可查、可导出、可加密保存的明文。</p>
+    </div>
+
+    <!-- 阶段一：介绍 -->
+    <div id="boot-intro" class="boot-stage">
+      <ul class="points">
+        <li><b>全程本地</b>只读取一份数据库快照，数据不出这台电脑</li>
+        <li><b>可查可导</b>全文搜索、单条复制、整表导出成 Excel</li>
+        <li><b>可选加密</b>导出时加一道密码，明文不落盘</li>
+      </ul>
+      <button id="btn-scan" class="btn btn--prominent btn--block btn--lg">
+        <svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>
+        扫描微信
+      </button>
+      <p class="footnote">不会改动微信文件，首次扫描约 1–3 分钟。</p>
+    </div>
+
+    <!-- 阶段二：运行 -->
+    <div id="boot-run" class="boot-stage hidden">
+      <div class="run-head">
+        <div class="ring-wrap">
+          <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="ring-track" cx="50" cy="50" r="44"/>
+            <circle id="ring" class="ring-bar" cx="50" cy="50" r="44"/>
+          </svg>
+          <span id="pct" class="ring-txt">0%</span>
+        </div>
+        <div class="run-meta">
+          <div id="run-title" class="t-headline">准备中</div>
+          <div id="run-sub" class="t-footnote t-secondary"></div>
+          <div id="account-line" class="t-caption-1 t-secondary"></div>
+        </div>
+      </div>
+
+      <ol class="steps" id="steps">
+        <li class="step" data-step="1"><i></i>扫描目录</li>
+        <li class="step" data-step="2"><i></i>取出密钥</li>
+        <li class="step" data-step="3"><i></i>解密数据库</li>
+        <li class="step" data-step="4"><i></i>建立索引</li>
+      </ol>
+
+      <div id="task-text" class="task-text"></div>
+
+      <div class="counters">
+        <div class="counter"><b id="c-contacts">0</b><span>联系人</span></div>
+        <div class="counter"><b id="c-convs">0</b><span>会话</span></div>
+        <div class="counter"><b id="c-msgs">0</b><span>消息</span></div>
+      </div>
+
+      <details class="log-box">
+        <summary>运行日志</summary>
+        <div id="log" class="log"></div>
+      </details>
+    </div>
+
+    <!-- 阶段三：完成 -->
+    <div id="boot-done" class="boot-stage hidden">
+      <div class="done-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></div>
+      <h2 class="t-title-2">归档完成</h2>
+      <p id="done-text" class="t-body t-secondary"></p>
+      <div id="done-counters" class="counters"></div>
+      <p id="done-warn" class="footnote"></p>
+      <button id="btn-enter" class="btn btn--prominent btn--block btn--lg">进入云微信备份</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============================ 主界面 ============================ -->
+<div id="app" class="split hidden">
+  <aside class="sidebar">
+    <div class="brand">
+      <img class="brand-logo" src="assets/logo-128.png" alt="">
+      <div class="brand-text">
+        <div class="brand-name">云微信备份</div>
+        <div class="brand-sub">本地归档</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="sidebar-item" data-view="chats"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>会话</button>
+      <button class="sidebar-item" data-view="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>搜索</button>
+      <button class="sidebar-item" data-view="export"><svg class="ico" aria-hidden="true"><use href="#i-export"/></svg>导出</button>
+      <button class="sidebar-item" data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg>设置</button>
+    </nav>
+
+    <div class="sidebar-foot" id="side-foot"></div>
+  </aside>
+
+  <main class="content">
+
+    <!-- 会话 -->
+    <section id="view-chats" class="view">
+      <div class="chats-split">
+        <div class="conv-panel">
+          <header class="panel-head">
+            <h2 class="t-title-3">会话</h2>
+            <span id="conv-count" class="t-caption-1 t-secondary"></span>
+          </header>
+          <div class="panel-search">
+            <input id="conv-filter" class="field" type="search" placeholder="筛选会话">
+          </div>
+          <div id="conv-list" class="list conv-list"></div>
+        </div>
+
+        <div class="chat-panel" id="chat-panel">
+          <div class="chat-empty" id="chat-empty">
+            <div class="empty-mark" aria-hidden="true">雲</div>
+            <p class="t-body t-secondary">从左侧选一个会话开始</p>
+          </div>
+
+          <div class="chat-body hidden" id="chat-body">
+            <header class="chat-head">
+              <button class="icon-btn" id="btn-back" aria-label="返回会话列表">
+                <svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>
+              </button>
+              <div class="chat-title-box">
+                <div id="chat-title" class="t-headline"></div>
+                <div id="chat-sub" class="t-caption-1 t-secondary"></div>
+              </div>
+              <div class="chat-actions">
+                <input id="msg-filter" class="field field--sm" type="search" placeholder="会话内搜索">
+                <button class="btn btn--tinted btn--sm" id="btn-copy-conv">复制全部</button>
+                <button class="btn btn--tinted btn--sm" id="btn-export-conv">导出</button>
+              </div>
+            </header>
+            <div id="msg-list" class="msg-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 搜索 -->
+    <section id="view-search" class="view hidden">
+      <div class="page">
+        <h1 class="t-title-1">搜索</h1>
+        <div class="search-bar">
+          <svg class="ico search-ico" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="search-input" class="field field--lg" type="search" placeholder="搜索所有聊天内容（两个字起）">
+        </div>
+        <div id="search-meta" class="t-caption-1 t-secondary"></div>
+        <div id="search-results" class="hits"></div>
+      </div>
+    </section>
+
+    <!-- 导出 -->
+    <section id="view-export" class="view hidden">
+      <div class="page">
+        <h1 class="t-title-1">导出</h1>
+        <p class="page-lede">导出成能直接用 Excel 打开的明文文件，或者加一道密码再带走。</p>
+
+        <div class="form-group">
+          <div class="form-label">导出范围</div>
+          <div class="segmented" id="seg-scope">
+            <button data-scope="all" aria-pressed="true">全部会话</button>
+            <button data-scope="current" aria-pressed="false">当前会话</button>
+          </div>
+          <p class="form-hint" id="scope-hint"></p>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">文件格式</div>
+          <div class="segmented" id="seg-fmt">
+            <button data-fmt="csv" aria-pressed="true">CSV</button>
+            <button data-fmt="html" aria-pressed="false">HTML</button>
+            <button data-fmt="txt" aria-pressed="false">TXT</button>
+            <button data-fmt="json" aria-pressed="false">JSON</button>
+          </div>
+          <p class="form-hint" id="fmt-hint"></p>
+        </div>
+
+        <div class="form-group">
+          <div class="row-switch">
+            <div>
+              <div class="t-body">加密后导出</div>
+              <div class="t-caption-1 t-secondary">AES-256 打包成 .zip，明文不落盘</div>
+            </div>
+            <button class="switch" id="sw-encrypt" role="switch" aria-checked="false" aria-label="加密后导出"></button>
+          </div>
+          <div id="pwd-box" class="pwd-box hidden">
+            <input id="pwd" class="field" type="password" autocomplete="new-password" placeholder="设置密码，至少 6 位">
+            <input id="pwd2" class="field" type="password" autocomplete="new-password" placeholder="再输一次确认">
+            <p class="form-hint">密码不会被保存，忘记就无法打开导出文件。</p>
+          </div>
+        </div>
+
+        <button class="btn btn--prominent btn--block btn--lg" id="btn-export">开始导出</button>
+
+        <div id="export-progress" class="hidden">
+          <div class="bar"><div id="export-bar"></div></div>
+          <p id="export-task" class="t-caption-1 t-secondary"></p>
+        </div>
+
+        <div id="export-result" class="result-card hidden">
+          <div class="result-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></div>
+          <div class="result-info">
+            <div id="result-name" class="t-headline"></div>
+            <div id="result-meta" class="t-caption-1 t-secondary"></div>
+          </div>
+          <button class="btn btn--tinted btn--sm" id="btn-open-exports">打开文件夹</button>
+        </div>
+
+        <div id="export-error" class="result-card result-card--error hidden">
+          <div class="result-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg></div>
+          <div class="result-info">
+            <div class="t-headline">导出没有完成</div>
+            <div id="export-error-text" class="t-caption-1 t-secondary"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="view-settings" class="view hidden">
+      <div class="page">
+        <h1 class="t-title-1">设置</h1>
+
+        <div class="list-section-header">归档</div>
+        <div class="list" id="info-list"></div>
+        <div class="list">
+          <button class="list-row" id="btn-resync"><span>重新同步</span><span class="chevron">›</span></button>
+          <button class="list-row" id="btn-open-data"><span>打开数据目录</span><span class="chevron">›</span></button>
+        </div>
+
+        <div class="list-section-header">定时备份</div>
+        <div class="list">
+          <div class="list-row">
+            <span>自动备份</span>
+            <button class="switch" id="sched-on" role="switch" aria-checked="false" aria-label="自动备份"></button>
+          </div>
+          <div class="list-row">
+            <span>间隔</span>
+            <select id="sched-interval" class="field field--inline">
+              <option value="3">每 3 小时</option>
+              <option value="6" selected>每 6 小时</option>
+              <option value="12">每 12 小时</option>
+              <option value="24">每天</option>
+            </select>
+          </div>
+          <button class="list-row" id="btn-sched-run"><span>立即运行一次</span><span class="chevron">›</span></button>
+        </div>
+        <div class="card sched-status" id="sched-status"></div>
+        <button class="btn btn--prominent btn--block" id="btn-sched-save">保存定时设置</button>
+
+        <div class="list-section-header">关于</div>
+        <div class="list">
+          <div class="list-row"><span>版本</span><span class="t-secondary mono">1.0.0</span></div>
+          <div class="list-row"><span>许可</span><span class="t-secondary">MIT</span></div>
+          <div class="list-row"><span>密钥保护</span><span class="t-secondary">Windows DPAPI</span></div>
+        </div>
+        <p class="footnote t-secondary about-note">
+          解密密钥只用当前 Windows 账户能解开的形式保存在本机 <code>data/keys.dat</code>，
+          换电脑或重装系统后需要重新扫描一次。媒体原件（图片、语音、视频）目前只建索引，不复制。
+        </p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<!-- 窄屏底部导航 -->
+<nav class="tabbar" id="tabbar">
+  <button class="tab" data-view="chats"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>会话</button>
+  <button class="tab" data-view="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>搜索</button>
+  <button class="tab" data-view="export"><svg class="ico" aria-hidden="true"><use href="#i-export"/></svg>导出</button>
+  <button class="tab" data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg>设置</button>
+</nav>
+
+<script src="app.js"></script>
+</body>
+</html>
