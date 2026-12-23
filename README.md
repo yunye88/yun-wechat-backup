@@ -38,7 +38,7 @@ Windows 桌面应用。一键扫描本机微信数据 → 自动解密 → 会�
 
 ### 方式一：直接用发行版
 
-到 [Releases](../../releases) 下载 `云微信备份.exe`，双击即可，不需要装 Python。
+到 [Releases](../../releases) 下载 `云微信备份.exe`，双击即可，不需要装 Python。若 Releases 里还没有构建产物，用下面的「打包成单文件 exe」自己构建一次即可，产物同样是单文件。
 
 首次打开是引导页，点「扫描微信」，接下来自动完成定位 → 取钥 → 解密 → 入库，进度实时显示。
 
@@ -80,8 +80,11 @@ data/
   archive.db      归档库（明文 SQLite，约等于微信消息体量）
   keys.dat        密钥库（Windows DPAPI 加密，换账户/换机器解不开）
   exports/        导出文件
-  *.log           运行日志
+  auto_backup.bat 定时任务调用的批处理
+  sync.log        同步流水（UTF-8）
 ```
+
+定时备份由界面上的开关注册 Windows 计划任务（默认每 6 小时），到点执行 `data/auto_backup.bat`，它直接调用同目录上一级的 exe 做静默增量同步，关掉窗口也照常运行。
 
 ## 导出格式
 
