@@ -127,14 +127,17 @@
   }
 
   /* ------------------------------------------------ 引导流程 */
-  const bootEl = $("#boot");
-  const introEl = $("#boot-intro");
-  const runEl = $("#boot-run");
-  const doneEl = $("#boot-done");
+  const onboardEl = $("#onboard");
+  const introEl = $("#ob-intro");
+  const runEl = $("#ob-run");
+  const doneEl = $("#ob-done");
 
   function showStage(which) {
     [introEl, runEl, doneEl].forEach((el) => el.classList.add("hidden"));
-    if (which) which.classList.remove("hidden");
+    if (which) {
+      which.classList.remove("hidden");
+      onboardEl.classList.remove("hidden");
+    }
   }
 
   function setStep(n) {
@@ -147,9 +150,10 @@
 
   function setProgress(pct) {
     pct = Math.max(0, Math.min(100, pct));
-    const ring = $("#ring");
-    if (ring) ring.style.strokeDashoffset = String(276.5 * (1 - pct / 100));
-    $("#pct").textContent = Math.round(pct) + "%";
+    const bar = $("#ob-progress");
+    if (bar) bar.style.width = pct + "%";
+    const txt = $("#pct");
+    if (txt) txt.textContent = Math.round(pct) + "%";
   }
 
   function addLog(text, cls) {
@@ -170,7 +174,6 @@
     $("#log").innerHTML = "";
     $("#task-text").textContent = "";
     $("#run-sub").textContent = "";
-    $("#account-line").textContent = "";
     setProgress(0);
   }
 
@@ -194,8 +197,8 @@
 
     const pick = accounts[0];   // 后端已按库体积降序
     const extra = accounts.length > 1 ? `　另有 ${accounts.length - 1} 个账号未同步` : "";
-    $("#account-line").textContent =
-      `账号 ${pick.wxid}　${pick.db_count} 个库　${pick.db_size}${extra}`;
+    $("#run-sub").textContent =
+      `${pick.wxid}　${pick.db_count} 个库　${pick.db_size}${extra}`;
     addLog(`找到 ${accounts.length} 个账号，选用消息量最大的 ${pick.wxid}`);
 
     setStep(2);
@@ -298,7 +301,6 @@
   /* ------------------------------------------------ 主界面 */
   async function enterMain() {
     document.body.classList.add("in-app");
-    bootEl.classList.add("hidden");
     $("#app").classList.remove("hidden");
     await loadStats();
     await loadConvs();
@@ -861,15 +863,18 @@
 
   $("#btn-resync").addEventListener("click", async () => {
     if (!confirm("重新同步会再扫一遍微信数据，补齐新增的消息。可能需要几分钟。继续？")) return;
-    document.body.classList.remove("in-app");
-    $("#app").classList.add("hidden");
-    bootEl.classList.remove("hidden");
+    setView("chats");
     await startFlow();
   });
 
   $("#btn-open-data").addEventListener("click", () => api.open_data_dir());
 
-  $("#btn-enter").addEventListener("click", enterMain);
+  $("#btn-enter").addEventListener("click", async () => {
+    onboardEl.classList.add("hidden");
+    await loadStats();
+    await loadConvs();
+    setView("chats");
+  });
 
   /* ------------------------------------------------ 导航绑定 */
   $$(".sidebar-item[data-view]").forEach((b) =>
@@ -897,15 +902,20 @@
     connectEvents();
     refreshImgKey();
     const s = await api.stats();
-    if (s && s.ok && s.messages > 0) {
-      const target = (location.hash || "").replace("#", "");
-      await enterMain();
-      if (target.startsWith("conv=")) {
-        const id = Number(target.slice(5));
-        if (id) await openConv(id);
-      } else if (["chats", "search", "export", "settings"].includes(target)) {
-        setView(target);
-      }
+    const hasData = !!(s && s.ok && s.messages > 0);
+
+    // 界面一直是主界面，引导卡只在没有数据时冒出来
+    await enterMain();
+    const target = (location.hash || "").replace("#", "");
+    if (target.startsWith("conv=")) {
+      const id = Number(target.slice(5));
+      if (id) await openConv(id);
+    } else if (["chats", "search", "export", "settings"].includes(target)) {
+      setView(target);
+    }
+
+    if (hasData) {
+      onboardEl.classList.add("hidden");
     } else {
       showStage(introEl);
     }

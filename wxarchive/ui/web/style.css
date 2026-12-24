@@ -84,19 +84,20 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #000000;
-    --bg-2: #1c1c1e;
-    --bg-grouped: #000000;
-    --bg-cell: #1c1c1e;
-    --bg-elevated: #1c1c1e;
+    /* 深色但不纯黑：窗口底 #1c1c1e，侧栏再亮一档，卡片层最亮 */
+    --bg: #1c1c1e;
+    --bg-2: #26262a;
+    --bg-grouped: #1c1c1e;
+    --bg-cell: #2c2c2e;
+    --bg-elevated: #333336;
     --label: #ffffff;
     --label-2: rgba(235, 235, 245, 0.62);
     --label-3: rgba(235, 235, 245, 0.34);
     --label-4: rgba(235, 235, 245, 0.16);
     --placeholder: rgba(235, 235, 245, 0.5);
-    --separator: rgba(84, 84, 88, 0.62);
+    --separator: rgba(84, 84, 88, 0.6);
     --fill: rgba(120, 120, 128, 0.36);
-    --fill-2: rgba(120, 120, 128, 0.22);
+    --fill-2: rgba(120, 120, 128, 0.24);
     --switch-off: #39393d;
     --segment-selected: #636366;
     --segment-track: rgba(118, 118, 128, 0.24);
@@ -107,7 +108,7 @@
     --red: #ff6961;
     --green: #30d158;
     --orange: #ff9f0a;
-    --glass-bg: rgba(28, 28, 30, 0.72);
+    --glass-bg: rgba(28, 28, 30, 0.85);
     --glass-border: rgba(255, 255, 255, 0.12);
   }
 }
@@ -302,81 +303,86 @@ button.list-row:hover { background: var(--fill-2); }
   margin-bottom: var(--space-4);
 }
 
-/* ---------------------------------------------------------------- 引导页 */
-.boot {
-  position: fixed; inset: 0;
-  display: grid; place-items: center;
-  padding: clamp(24px, 6vh, 64px) 24px;
-  overflow-y: auto;
-  background: var(--bg-grouped);
+/* ---------------------------------------------------------------- 引导卡 */
+/* 首次使用引导直接长在会话栏顶部，不再单独占一屏、也不再拉起浏览器 */
+.onboard {
+  flex-shrink: 0;
+  margin: 0 var(--space-3) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-cell);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.5px var(--separator);
 }
-.boot-watermark {
-  position: absolute; bottom: -14%; right: -6%;
-  font-size: clamp(150px, 32vmin, 300px);
-  font-weight: 600; line-height: 1;
-  color: var(--label); opacity: 0.018;
-  user-select: none; pointer-events: none;
-  letter-spacing: -0.04em;
+.onboard-inner {
+  padding: 14px;
+  display: flex; flex-direction: column; gap: var(--space-3);
 }
-#boot-intro .btn--block { max-width: 340px; margin: 0 auto; }
-#boot-intro .footnote { max-width: 340px; margin: 14px auto 0; text-align: center; }
-.boot-inner {
-  position: relative;
-  width: 100%; max-width: 440px;
-  display: flex; flex-direction: column; gap: 28px;
+.onboard.hidden { display: none; }
+
+.ob-brand { display: flex; align-items: center; gap: 10px; }
+.ob-logo {
+  width: 40px; height: 40px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
 }
-.boot-brand { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; }
-.boot-logo {
-  width: 96px; height: 96px;
-  border-radius: 24px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.1);
-}
-.boot-lede {
+.ob-brand-text { min-width: 0; }
+.ob-title {
   font-size: var(--text-subhead);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.ob-meta {
+  font-size: var(--text-caption-2);
+  color: var(--label-2);
+  margin-top: 1px;
+}
+.ob-lede {
+  font-size: var(--text-caption-1);
   line-height: 1.55;
   color: var(--label-2);
-  max-width: 340px;
 }
-.boot-stage { display: flex; flex-direction: column; gap: var(--space-4); }
+.ob-stage { display: flex; flex-direction: column; gap: var(--space-3); }
+.ob-stage.hidden { display: none; }
 
-.points { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+/* 线性进度条（窄栏里比圆环省空间） */
+.ob-bar {
+  height: 4px; border-radius: 2px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+.ob-bar > span {
+  display: block; height: 100%; width: 0;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width var(--dur-base) var(--ease-sheet);
+}
+.ob-status {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-caption-1);
+}
+.ob-status b { font-weight: 600; }
+.ob-status span { color: var(--label-2); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+
+.points { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .points li b { margin-right: 6px; }
 .points li {
   position: relative;
-  padding-left: 18px;
-  font-size: var(--text-footnote);
+  padding-left: 16px;
+  font-size: var(--text-caption-1);
   line-height: 1.5;
   color: var(--label-2);
 }
 .points li::before {
-  content: ""; position: absolute; left: 2px; top: 0.58em;
-  width: 5px; height: 5px; border-radius: 50%;
+  content: ""; position: absolute; left: 2px; top: 0.55em;
+  width: 4px; height: 4px; border-radius: 50%;
   background: var(--accent);
 }
 .points b { color: var(--label); font-weight: 600; }
 
-/* 进度环 */
-.run-head { display: flex; align-items: center; gap: var(--space-5); }
-.ring-wrap { position: relative; width: 88px; height: 88px; flex-shrink: 0; }
-.ring { width: 100%; height: 100%; transform: rotate(-90deg); }
-.ring-track { fill: none; stroke: var(--fill-2); stroke-width: 7; }
-.ring-bar {
-  fill: none; stroke: var(--accent); stroke-width: 7;
-  stroke-linecap: round;
-  stroke-dasharray: 276.5;
-  stroke-dashoffset: 276.5;
-  transition: stroke-dashoffset var(--dur-base) var(--ease-sheet);
-}
-.ring-txt {
-  position: absolute; inset: 0;
-  display: grid; place-items: center;
-  font-size: var(--text-footnote);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.run-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-
-.steps { list-style: none; padding: 0; display: flex; gap: 6px; }
+.steps { list-style: none; padding: 0; display: flex; gap: 5px; }
 .step {
   flex: 1; min-width: 0;
   font-size: var(--text-caption-2);
@@ -387,7 +393,7 @@ button.list-row:hover { background: var(--fill-2); }
 .step i {
   display: block; height: 3px; border-radius: 2px;
   background: var(--fill-2);
-  margin-bottom: 7px;
+  margin-bottom: 6px;
   transition: background var(--dur-base), opacity var(--dur-base);
 }
 .step.active { color: var(--accent-text); font-weight: 600; }
@@ -396,22 +402,23 @@ button.list-row:hover { background: var(--fill-2); }
 .step.done i { background: var(--accent); opacity: 0.5; }
 
 .task-text {
-  min-height: 1.4em;
-  font-size: var(--text-caption-1);
+  min-height: 1.3em;
+  font-size: var(--text-caption-2);
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-.counters { display: flex; gap: var(--space-2); }
+.counters { display: flex; gap: 6px; }
 .counter {
-  flex: 1; padding: 12px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-cell);
+  flex: 1; padding: 8px 4px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
   text-align: center;
 }
 .counter b {
   display: block;
-  font-size: var(--text-title-2);
+  font-size: var(--text-headline);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
@@ -419,13 +426,13 @@ button.list-row:hover { background: var(--fill-2); }
 .counter span { font-size: var(--text-caption-2); color: var(--label-2); }
 
 .log-box {
-  border-radius: var(--radius-sm);
-  background: var(--bg-cell);
+  border-radius: 8px;
+  background: var(--bg-elevated);
   overflow: hidden;
 }
 .log-box summary {
-  padding: 10px var(--space-4);
-  font-size: var(--text-footnote);
+  padding: 8px var(--space-3);
+  font-size: var(--text-caption-2);
   color: var(--label-2);
   cursor: pointer;
   list-style: none;
@@ -434,8 +441,8 @@ button.list-row:hover { background: var(--fill-2); }
 .log-box summary::before { content: "▸ "; }
 .log-box[open] summary::before { content: "▾ "; }
 .log {
-  max-height: 150px; overflow-y: auto;
-  padding: 0 var(--space-4) var(--space-3);
+  max-height: 110px; overflow-y: auto;
+  padding: 0 var(--space-3) 10px;
   font-family: var(--font-mono);
   font-size: var(--text-caption-2);
   line-height: 1.7;
@@ -445,17 +452,19 @@ button.list-row:hover { background: var(--fill-2); }
 .log .ok { color: var(--green); }
 
 .done-mark {
-  width: 56px; height: 56px;
+  width: 34px; height: 34px;
   display: grid; place-items: center;
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent);
-  margin: 0 auto;
+  flex-shrink: 0;
 }
-.done-mark svg { width: 26px; height: 26px; fill: none; stroke: currentColor;
-                 stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-#boot-done { text-align: center; }
-#boot-done .counters { margin: var(--space-2) 0; }
+.done-mark svg { width: 18px; height: 18px; fill: none; stroke: currentColor;
+                 stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.ob-done-row { display: flex; align-items: center; gap: 10px; }
+.ob-done-row .ob-brand-text { flex: 1; }
+.ob-actions { display: flex; gap: var(--space-2); }
+.ob-actions .btn { flex: 1; }
 
 /* ---------------------------------------------------------------- 主框架 */
 .split {
@@ -576,12 +585,26 @@ button.list-row:hover { background: var(--fill-2); }
 
 .chat-empty {
   flex: 1; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: var(--space-3);
+  align-items: center; justify-content: center; gap: 14px;
+  padding: var(--space-6);
+  text-align: center;
 }
-.empty-mark {
-  font-size: 96px; font-weight: 600; line-height: 1;
-  color: var(--label); opacity: 0.05;
-  user-select: none;
+.empty-logo {
+  width: 76px; height: 76px;
+  border-radius: 20px;
+  opacity: 0.92;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.chat-empty .empty-title {
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  color: var(--label);
+}
+.chat-empty .empty-sub {
+  font-size: var(--text-caption-1);
+  line-height: 1.6;
+  color: var(--label-2);
+  max-width: 260px;
 }
 
 .chat-body { display: flex; flex-direction: column; min-height: 0; height: 100%; }
