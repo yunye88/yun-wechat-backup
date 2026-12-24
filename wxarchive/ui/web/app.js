@@ -53,9 +53,9 @@
     json: "结构化数据，每条消息一个对象，方便二次处理。",
   };
   const COMPRESS_HINT = {
-    none: "只装进一个包，不压缩，打包最快。",
-    zip: "标准 ZIP，比原始文件小三到四倍，双击就能打开。",
-    ultra: "LZMA2 超级压缩，纯文本通常能压到原来的十分之一，需要 7-Zip 或 WinRAR 打开。",
+    none: "只装进一个包，不压缩，打包最快。想加密码，下面的「文件加密」选加密。",
+    zip: "标准 ZIP，比原始文件小三到四倍，双击就能打开。想加密码，下面选加密。",
+    ultra: "LZMA2 超级压缩，纯文本通常能压到原来的十分之一，需要 7-Zip 或 WinRAR 打开。加密码时会先压成 .tar.xz 再装进加密 zip。",
   };
   const RANGE_LABEL = { all: "全部时间", 7: "近 7 天", 30: "近 30 天", 365: "近一年", custom: "自定义" };
 
@@ -729,6 +729,13 @@
       box.scrollTop = box.scrollHeight - prevH;
     }
     S.oldestTime = items.length ? items[0].time : S.oldestTime;
+    prefetchImages(replace ? 8 : 3);
+  }
+
+  /* 渲染完先把靠前的几张图直接拉出来，不等 IntersectionObserver 回调，
+     免得用户看到一屏「图片」占位还以为没解出来 */
+  function prefetchImages(limit) {
+    $$("#msg-list .bubble.img-b").slice(0, limit).forEach((b) => loadImage(b));
   }
 
   function hhmm(ts) {
@@ -738,9 +745,11 @@
 
   const SYSTEM_KINDS = ["system", "friend_request"];
 
-  /* 图片消息：滚到眼前再解密，点一下看大图。
+  /* 图片消息：滚到附近就解密，点一下看大图。
      观察的是气泡而不是 img——img 还没加载时是 hidden 的，
-     display:none 的元素不会被 IntersectionObserver 判为可见。 */
+     display:none 的元素不会被 IntersectionObserver 判为可见。
+     root 用视口而不是 #msg-list：列表有时是外层在滚，指定元素当 root
+     会让「可见」按元素自身算，结果一堆图永远不触发，得手动点一下才出来。 */
   const imgObserver = ("IntersectionObserver" in window)
     ? new IntersectionObserver((entries) => {
       entries.forEach((e) => {
@@ -748,7 +757,7 @@
         imgObserver.unobserve(e.target);
         loadImage(e.target);
       });
-    }, { root: $("#msg-list"), rootMargin: "400px 0px" })
+    }, { rootMargin: "700px 0px" })
     : null;
 
   /* 图片解密是 CPU 活，一次只放 3 个并发，剩下的排队，
@@ -794,9 +803,23 @@
     const img = el.querySelector("img.msg-img");
     if (!img) return;
     const bubbleEl = img.closest(".bubble") || img;
-    img.addEventListener("click", () => openLightbox(img.src, img.dataset.mid));
+    img.addEventListener("click", () => {
+      // 还没出图时点一下当作「重试」，别弹一个空的灯箱
+      if (img.hidden || !img.src) {
+        delete img.dataset.loaded;
+        loadImage(bubbleEl);
+        return;
+      }
+      openLightbox(img.src, img.dataset.mid);
+    });
     if (imgObserver) imgObserver.observe(bubbleEl);
     else loadImage(bubbleEl);
+    const ph = bubbleEl.querySelector(".img-ph");
+    if (ph && !ph.dataset.hooked) {
+      ph.dataset.hooked = "1";
+      ph.title = "点一下重新解一次";
+      ph.addEventListener("click", () => { delete img.dataset.loaded; loadImage(bubbleEl); });
+    }
   }
 
   /* 拿到密钥后，把已经渲染出来的图片占位重新拉一遍 */
@@ -905,6 +928,7 @@
       renderScopeHint();
       renderFmtHint();
       setCompress(S.x.compress || "none");
+      setEncrypt(S.x.encrypt || false);
       refreshExportCount();
       loadKeys(S.keysRevealed);
     }
@@ -1097,12 +1121,23 @@
     renderFmtHint();
   }));
 
-  $("#sw-encrypt").addEventListener("click", () => {
-    S.x.encrypt = !S.x.encrypt;
-    $("#sw-encrypt").setAttribute("aria-checked", String(S.x.encrypt));
+  /* ---------- 加密 ---------- */
+  function setEncrypt(on) {
+    S.x.encrypt = !!on;
+    $$("#seg-encrypt button").forEach((b) =>
+      b.setAttribute("aria-pressed", String((b.dataset.enc === "1") === S.x.encrypt)));
     $("#pwd-box").classList.toggle("hidden", !S.x.encrypt);
+    const hint = $("#enc-hint");
+    if (hint) {
+      hint.textContent = S.x.encrypt
+        ? "加密：导出包用 AES-256 加密，打开时必须输这串密码；明文不留在磁盘上。"
+        : "不加密：导出后双击就能打开，谁拿到文件都能看。";
+    }
     if (S.x.encrypt) setTimeout(() => $("#pwd").focus(), 60);
-  });
+  }
+
+  $$("#seg-encrypt button").forEach((b) =>
+    b.addEventListener("click", () => setEncrypt(b.dataset.enc === "1")));
 
   /* ---------- 压缩方式 ---------- */
   function setCompress(key) {
@@ -1375,7 +1410,20 @@
       <div class="list-row"><span>联系人</span><span class="t-secondary mono">${fmtNum(s.contacts)}</span></div>
       <div class="list-row"><span>归档库</span><span class="t-secondary mono">${esc(s.archive_size || "—")}</span></div>
       <div class="list-row"><span>上次同步</span><span class="t-secondary">${esc(last)}</span></div>`;
+    loadSettingImgKey();
     await loadSchedule();
+  }
+
+  /* 设置页的图片密钥一行：让「为什么有些图看不了」在界面里就有答案 */
+  async function loadSettingImgKey() {
+    const el = $("#set-imgkey");
+    if (!el) return;
+    const st = await api.keygrab_status();
+    if (st && st.has_key) {
+      el.textContent = st.source === "kvcomm" ? "已获取 · 来自微信 kvcomm" : "已获取 · 内存扫描";
+    } else {
+      el.textContent = "未获取 · 到导出页点「获取」";
+    }
   }
 
   async function loadSchedule() {

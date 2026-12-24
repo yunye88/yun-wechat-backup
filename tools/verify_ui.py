@@ -65,6 +65,23 @@ with sync_playwright() as p:
     pg.wait_for_timeout(300)
     hint_c = pg.inner_text("#compress-hint")
     check("超级压缩提示", "LZMA2" in hint_c or "十分之一" in hint_c, hint_c.strip()[:40])
+    check("压缩提示提到加密", "加密" in hint_c, hint_c.strip()[-20:])
+
+    # 文件加密：不加密 / 加密 + 密码框
+    enc_btns = pg.eval_on_selector_all("#seg-encrypt button", "e => e.map(x => x.textContent)")
+    check("有加密与不加密两个选项", len(enc_btns) == 2 and "不加密" in enc_btns[0], str(enc_btns))
+    check("默认密码框收起", pg.eval_on_selector("#pwd-box", "e => e.classList.contains('hidden')"))
+    pg.click("#seg-encrypt button[data-enc='1']")
+    pg.wait_for_timeout(400)
+    check("选加密后出现密码框", not pg.eval_on_selector("#pwd-box",
+                                                    "e => e.classList.contains('hidden')"))
+    check("加密提示说明要输密码", "密码" in pg.inner_text("#enc-hint"), pg.inner_text("#enc-hint")[:24])
+    pg.fill("#pwd", "abc123456")
+    pg.fill("#pwd2", "abc123456")
+    check("密码输入框可填", pg.eval_on_selector("#pwd", "e => e.value") == "abc123456")
+    pg.click("#seg-encrypt button[data-enc='0']")
+    pg.wait_for_timeout(300)
+    check("切回不加密收起密码框", pg.eval_on_selector("#pwd-box", "e => e.classList.contains('hidden')"))
 
     # 时间范围：近 7 天 / 自定义
     pg.click("#x-range-chips .chip[data-range='7']")

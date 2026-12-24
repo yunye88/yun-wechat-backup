@@ -157,7 +157,9 @@ def payload(path, empty=False):
     if path == "export_dir":
         return {"ok": True, "dir": r"C:\Users\演示\Documents\云微信备份\exports"}
     if path == "keygrab_status":
-        return {"ok": True, "has_key": True, "running": False, "lines": []}
+        return {"ok": True, "has_key": True, "running": False, "lines": [],
+                "source": "kvcomm", "code": 984936740, "xor_key": 36,
+                "kvcomm": True}
     if path == "last_report":
         return {"ok": True, "report": None}
     if path == "prefs_get":
@@ -211,6 +213,7 @@ SHOTS = [
     ("screenshot-export.png", "#export", False, None),
     ("screenshot-onboard-done.png", "#onboard", False, "done"),
     ("screenshot-keys.png", "#export", False, "keys"),
+    ("screenshot-export-enc.png", "#export", False, "enc"),
     ("screenshot-settings.png", "#settings", False, None),
 ]
 
@@ -241,7 +244,16 @@ PREP_KEYS = """
 }
 """
 
-PREPS = {"done": PREP_DONE, "keys": PREP_KEYS}
+PREP_ENC = """
+() => {
+  const btn = document.querySelector("#seg-encrypt button[data-enc='1']");
+  if (btn) btn.click();
+  const box = document.querySelector('#seg-encrypt');
+  if (box) box.scrollIntoView({block: 'center'});
+}
+"""
+
+PREPS = {"done": PREP_DONE, "keys": PREP_KEYS, "enc": PREP_ENC}
 
 with sync_playwright() as p:
     b = p.chromium.launch(channel="msedge", headless=True)

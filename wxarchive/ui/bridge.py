@@ -736,7 +736,7 @@ class Api:
         cands = export_mod.locate_image(row[1] or "", row[0] or "", self.self_wxid)
         if not cands:
             return {"ok": False,
-                    "error": "微信本地没缓存这张图，只在云端，点开看过才会下载"}
+                    "error": "微信没把这图存到本地，先在微信里点开大图，再回来点一下重试"}
         for f in cands:
             r = media.decrypt_dat(f, key, media.thumb_of(f),
                                   int(xk) if isinstance(xk, int) else None)

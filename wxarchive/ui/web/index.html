@@ -302,17 +302,16 @@
         </div>
 
         <div class="form-group">
-          <div class="row-switch">
-            <div>
-              <div class="t-body">加密后导出</div>
-              <div class="t-caption-1 t-secondary">AES-256 打包成 .zip，明文不落盘</div>
-            </div>
-            <button class="switch" id="sw-encrypt" role="switch" aria-checked="false" aria-label="加密后导出"></button>
+          <div class="form-label">文件加密</div>
+          <div class="segmented" id="seg-encrypt">
+            <button data-enc="0" aria-pressed="true">不加密</button>
+            <button data-enc="1" aria-pressed="false">加密 · AES-256</button>
           </div>
+          <p class="form-hint" id="enc-hint">不加密：导出后双击就能打开，谁拿到文件都能看。</p>
           <div id="pwd-box" class="pwd-box hidden">
             <input id="pwd" class="field" type="password" autocomplete="new-password" placeholder="设置密码，至少 6 位">
             <input id="pwd2" class="field" type="password" autocomplete="new-password" placeholder="再输一次确认">
-            <p class="form-hint">密码不会被保存，忘记就无法打开导出文件。</p>
+            <p class="form-hint">密码不会被保存，忘记就无法打开导出文件。超级压缩 + 加密会先压成 .tar.xz 再装进加密 zip。</p>
           </div>
         </div>
 
@@ -324,7 +323,7 @@
             </div>
             <button class="btn btn--tinted btn--sm" id="btn-imgkey">获取</button>
           </div>
-          <p class="form-hint" id="imgkey-hint">微信 4.2 起密钥写在本地 kvcomm 配置里，点一下就能算出来，不用登录微信、也不用点开大图；老版本才需要趁看大图时抓一次。</p>
+          <p class="form-hint" id="imgkey-hint">微信 4.2 起密钥写在本地 kvcomm 配置里，点一下就能算出来，不用登录微信、也不用点开大图。只能解微信已经存到本机的图片；只在客户端里临时显示的图要先在微信里点开下载。</p>
         </div>
 
         <div class="form-group">
@@ -387,6 +386,18 @@
         </div>
         <p class="footnote t-secondary">
           缓存指扫描、抓密钥时留下的临时文件。清理不会动归档库、密钥和已导出的文件。
+        </p>
+
+        <div class="list-section-header">图片与媒体</div>
+        <div class="list">
+          <div class="list-row"><span>图片显示</span><span class="t-secondary">消息流内直接解密</span></div>
+          <div class="list-row"><span>图片密钥</span><span class="t-secondary" id="set-imgkey">—</span></div>
+        </div>
+        <p class="footnote t-secondary">
+          只能解出微信已经存到本机的图片：你在微信里点开过、让它下载下来的才有缓存文件；
+          只在微信里临时显示的图（客户端在线时看得见、磁盘上没有）这里会给出提示，先在微信里点开大图再回来重试。
+          极少数 HEVC（wxgf 容器）编码的图片暂时没有解码器，会保留占位。
+          语音、视频、文件仍只建索引，不复制原件。
         </p>
 
         <div class="list-section-header">定时备份</div>
