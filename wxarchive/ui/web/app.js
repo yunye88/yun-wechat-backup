@@ -974,6 +974,24 @@
 
   $("#btn-open-data").addEventListener("click", () => api.open_data_dir());
 
+  /** 版本号只有一处真相（wxarchive/version.py），这里只负责显示 */
+  async function fillVersion() {
+    const r = await api.about();
+    if (!r || !r.version) return;
+    const v = "v" + r.version;
+    const a = $("#brand-ver");
+    if (a) a.textContent = `${v} · ${r.author || ""}`;
+    const b = $("#ob-ver");
+    if (b) b.textContent = `${v}　·　${r.author || ""}`;
+    const c = $("#set-ver");
+    if (c) c.textContent = r.version;
+    const d = $("#set-author");
+    if (d && r.author) d.textContent = r.author;
+    const e = $("#set-license");
+    if (e && r.license) e.textContent = r.license;
+    document.title = `云微信备份 ${v}`;
+  }
+
   async function loadCache() {
     const el = $("#cache-size");
     if (!el) return;
@@ -1036,6 +1054,7 @@
   /* ------------------------------------------------ 启动 */
   window.addEventListener("DOMContentLoaded", async () => {
     connectEvents();
+    fillVersion();
     refreshImgKey();
     const s = await api.stats();
     const hasData = !!(s && s.ok && s.messages > 0);

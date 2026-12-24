@@ -119,6 +119,7 @@ data/
 ```
 wxarchive/
   app.py            桌面壳：pywebview 窗口 + 本地 HTTP 服务
+  version.py        版本号唯一来源（发版脚本改这里）
   cli.py            命令行入口
   core/
     crypto.py       SQLCipher4 逐页解密、WAL 合并、快照
@@ -145,6 +146,20 @@ python -m wxarchive search 转账      # 全文搜索
 python -m wxarchive show 群名        # 查看某个会话
 python -m wxarchive schedule --status
 ```
+
+## 版本与发版
+
+版本号只有一个来源：[`wxarchive/version.py`](wxarchive/version.py)。界面上的版本、窗口标题、GitHub Release 的标签都从它推出来，不在别处写死。
+
+发版一条命令，会自己升号、打包、提交、打标签、推上去、建 Release 并附上 exe：
+
+```bash
+python tools/release.py patch "修好了导出时缺图片"   # 日常修改   1.0.0 → 1.0.1
+python tools/release.py minor "新增引导页扫描范围"   # 一批新功能 1.0.1 → 1.1.0
+python tools/release.py major "换成新的归档引擎"     # 重大调整   1.1.0 → 2.0.0
+```
+
+细节写在 [RELEASING.md](RELEASING.md)。
 
 ## 隐私与安全
 

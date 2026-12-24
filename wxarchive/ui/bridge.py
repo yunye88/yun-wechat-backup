@@ -553,6 +553,13 @@ class Api:
             pass
         return {"ok": True}
 
+    def about(self) -> dict:
+        """界面上的版本号只从这里取，别在前端写死。"""
+        from ..version import APP_AUTHOR, APP_LICENSE, __version__
+        return {"ok": True, "version": __version__,
+                "author": APP_AUTHOR, "license": APP_LICENSE,
+                "wxid": self.self_wxid}
+
     def conversation_text(self, conv_id: int, limit: int = 0) -> dict:
         """整段会话转纯文本，供界面「复制整段对话」。"""
         from ..core.export import conversation_text
