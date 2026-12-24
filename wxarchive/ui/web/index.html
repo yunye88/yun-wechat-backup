@@ -107,11 +107,18 @@
               <div id="run-title" class="t-title-3">准备中</div>
               <div id="run-sub" class="ob-meta"></div>
             </div>
+            <p class="ob-timer">
+              <span class="ob-timer-k">已用</span>
+              <b id="t-elapsed">0 秒</b>
+              <span class="ob-timer-sep" id="t-eta-sep">·</span>
+              <span class="ob-timer-k" id="t-eta-k" hidden>预计还需</span>
+              <b id="t-eta">正在估算…</b>
+            </p>
             <ol class="steps" id="steps">
-              <li class="step" data-step="1"><i></i>扫描目录</li>
-              <li class="step" data-step="2"><i></i>取出密钥</li>
-              <li class="step" data-step="3"><i></i>解密数据库</li>
-              <li class="step" data-step="4"><i></i>建立索引</li>
+              <li class="step" data-step="1"><i></i><span class="lbl">扫描目录</span></li>
+              <li class="step" data-step="2"><i></i><span class="lbl">取出密钥</span></li>
+              <li class="step" data-step="3"><i></i><span class="lbl">解密数据库</span></li>
+              <li class="step" data-step="4"><i></i><span class="lbl">建立索引</span></li>
             </ol>
             <div class="ob-status"><b id="task-text" class="task-text"></b></div>
             <div class="counters">
@@ -119,7 +126,7 @@
               <div class="counter"><b id="c-convs">0</b><span>会话</span></div>
               <div class="counter"><b id="c-msgs">0</b><span>消息</span></div>
             </div>
-            <details class="log-box">
+            <details class="log-box" id="log-box" open>
               <summary>运行日志</summary>
               <div id="log" class="log"></div>
             </details>

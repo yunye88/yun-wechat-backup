@@ -233,10 +233,60 @@
 
   function setProgress(pct) {
     pct = Math.max(0, Math.min(100, pct));
+    runPct = pct;
     const ring = $("#ring");
     if (ring) ring.style.strokeDashoffset = String(276.5 * (1 - pct / 100));
     const txt = $("#pct");
     if (txt) txt.textContent = Math.round(pct) + "%";
+  }
+
+  /* 计时：已用时长一直走，剩余时间按当前进度反推，并做平滑免得数字乱跳 */
+  let tickId = null;
+  let runStart = 0;
+  let runPct = 0;
+  let etaSmooth = 0;
+
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return sec + " 秒";
+    const m = Math.floor(sec / 60);
+    if (m < 60) return `${m} 分 ${String(sec % 60).padStart(2, "0")} 秒`;
+    return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+  }
+
+  function tickClock() {
+    const el = $("#t-elapsed");
+    if (!el) return;
+    const sec = (Date.now() - runStart) / 1000;
+    el.textContent = fmtDur(sec);
+    const eta = $("#t-eta");
+    if (!eta) return;
+    const key = $("#t-eta-k");
+    const known = runPct >= 4 && runPct < 99;
+    if (known) {
+      const raw = (sec * (100 - runPct)) / runPct;
+      etaSmooth = etaSmooth ? etaSmooth * 0.72 + raw * 0.28 : raw;
+      eta.textContent = "约 " + fmtDur(etaSmooth);
+      if (key) key.hidden = false;
+    } else {
+      eta.textContent = runPct >= 99 ? "就快好了" : "正在估算…";
+      if (key) key.hidden = true;
+    }
+  }
+
+  function startClock() {
+    stopClock();
+    runStart = Date.now();
+    etaSmooth = 0;          // 进度由 setProgress 管，这里只清零时间与平滑值
+    tickClock();
+    tickId = setInterval(tickClock, 1000);
+  }
+
+  function stopClock() {
+    if (tickId) {
+      clearInterval(tickId);
+      tickId = null;
+    }
   }
 
   function addLog(text, cls) {
@@ -251,6 +301,7 @@
   }
 
   function resetRun() {
+    stopClock();
     $("#c-contacts").textContent = "0";
     $("#c-convs").textContent = "0";
     $("#c-msgs").textContent = "0";
@@ -258,6 +309,14 @@
     $("#task-text").textContent = "";
     $("#run-sub").textContent = "";
     setProgress(0);
+    const el = $("#t-elapsed");
+    if (el) el.textContent = "0 秒";
+    const eta = $("#t-eta");
+    if (eta) eta.textContent = "正在估算…";
+    const key = $("#t-eta-k");
+    if (key) key.hidden = true;
+    const lbox = $("#log-box");
+    if (lbox) lbox.open = true;        // 运行时日志直接摊开，省得用户还要点一下
     const back = $("#btn-retry");
     if (back) back.classList.add("hidden");
   }
@@ -274,6 +333,7 @@
     resetRun();
     setStep(1);
     setProgress(3);          // 扫描阶段没有确定进度，给一点色比空环安心
+    startClock();
     $("#run-title").textContent = "正在扫描微信数据目录";
     addLog(S.scanScope === "auto" ? "开始扫描常见位置…"
       : S.scanScope === "full" ? "开始全盘扫描，这一步可能比较久…"
@@ -288,6 +348,11 @@
         "请确认本机装的是微信 4.x，并且至少登录过一次。找不到的话，可以在上面换「全盘」或「指定盘」再试一次。";
       addLog("没有找到 xwechat_files", "err");
       setProgress(0);
+      stopClock();
+      const eta = $("#t-eta");
+      if (eta) eta.textContent = "已停止";
+      const key = $("#t-eta-k");
+      if (key) key.hidden = true;
       const back = $("#btn-retry");
       if (back) back.classList.remove("hidden");
       return;
@@ -311,6 +376,7 @@
   function onFinished(report) {
     const r = report || {};
     S.scanning = false;
+    stopClock();
     setStep(5);
     setProgress(100);
     $("#run-title").textContent = "归档完成";

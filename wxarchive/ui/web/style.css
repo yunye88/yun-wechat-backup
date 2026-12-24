@@ -493,14 +493,19 @@ button.list-row:hover { background: var(--fill-2); }
   font-variant-numeric: tabular-nums;
 }
 
-.steps { list-style: none; padding: 0; margin: 0; display: flex; gap: 6px; width: 100%; }
+.steps {
+  list-style: none; padding: 0; margin: 0;
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 6px; width: 100%;
+}
 .step {
-  flex: 1; min-width: 0;
-  font-size: var(--text-caption-2);
+  min-width: 0;
+  font-size: var(--text-caption-1);
   color: var(--label-3);
   text-align: center;
   transition: color var(--dur-base);
 }
+.step .lbl { display: inline-block; white-space: nowrap; }
 .step i {
   display: block; height: 3px; border-radius: 2px;
   background: var(--fill-2);
@@ -508,9 +513,26 @@ button.list-row:hover { background: var(--fill-2); }
   transition: background var(--dur-base), opacity var(--dur-base);
 }
 .step.active { color: var(--accent-text); font-weight: 600; }
-.step.active i { background: var(--accent); }
+.step.active i { background: var(--accent); animation: stepPulse 1.5s ease-in-out infinite; }
 .step.done { color: var(--label-2); }
-.step.done i { background: var(--accent); opacity: 0.5; }
+.step.done i { background: var(--accent); opacity: 0.45; }
+.step.done .lbl::before { content: "✓"; margin-right: 3px; color: var(--accent); }
+@keyframes stepPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* 已用时 / 预计剩余 */
+.ob-timer {
+  display: flex; align-items: baseline; justify-content: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--text-caption-1);
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+.ob-timer b { color: var(--label); font-weight: 600; }
+.ob-timer-sep { color: var(--label-3); margin: 0 2px; }
 
 .ob-status { width: 100%; text-align: center; }
 .task-text {
