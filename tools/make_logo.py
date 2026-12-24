@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
-"""生成「雲·备份」深色版应用图标：圆角方形 + 雲字 + 版本号 + 作者。
+"""生成「雲·备份」深色版应用图标：圆角方形 + 雲字 + 作者。
+
+图标里不写版本号：版本由 wxarchive/version.py 提供、界面上动态显示，
+烤进图片必然每次发版都对不上。
 
 输出（wxarchive/ui/web/assets/）：
   logo.png      1024×1024
   logo-512.png  512×512
   logo-128.png  128×128
   logo.ico      16/24/32/48/64/128/256 多尺寸
+另存一份 docs/logo.png 供 README 使用。
 """
 import os
+import shutil
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -17,11 +22,11 @@ TOP = np.array([50, 50, 57])     # 顶部：#323239
 BOT = np.array([24, 24, 28])     # 底部：#18181c
 
 OUT = r"E:\个人存储\微信备份项目\wxarchive\ui\web\assets"
+DOCS = r"E:\个人存储\微信备份项目\docs"
 FONT_BD = r"C:\Windows\Fonts\msyhbd.ttc"
 FONT_RG = r"C:\Windows\Fonts\msyh.ttc"
 
-VERSION = "v1.0.0"
-AUTHOR = "雲晔"
+AUTHOR = "雲 晔"
 
 
 def build() -> Image.Image:
@@ -49,15 +54,13 @@ def build() -> Image.Image:
     # 主字「雲」：按实际字框缩放到目标高度，避免汉字字框比字号大导致溢出
     probe = ImageFont.truetype(FONT_RG, 200)
     pb = d.textbbox((0, 0), "雲", font=probe)
-    target_h = 430
+    target_h = 452
     f_yun = ImageFont.truetype(FONT_RG, int(200 * target_h / (pb[3] - pb[1])))
-    center("雲", f_yun, 400, (255, 255, 255, 255))
+    center("雲", f_yun, 432, (255, 255, 255, 255))
 
-    # 底部署名：版本号 / 作者
-    f_ver = ImageFont.truetype(FONT_BD, 62)
-    f_aut = ImageFont.truetype(FONT_RG, 54)
-    center(VERSION, f_ver, 692, (206, 206, 218, 255))
-    center("雲 晔", f_aut, 784, (162, 162, 176, 255))
+    # 底部署名：只留作者，版本号交给界面
+    f_aut = ImageFont.truetype(FONT_RG, 58)
+    center(AUTHOR, f_aut, 762, (168, 168, 182, 255))
 
     return img
 
@@ -71,6 +74,8 @@ def main():
     icon.save(os.path.join(OUT, "logo.ico"),
               sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
                      (64, 64), (128, 128), (256, 256)])
+    os.makedirs(DOCS, exist_ok=True)
+    shutil.copy2(os.path.join(OUT, "logo-512.png"), os.path.join(DOCS, "logo.png"))
     for n in ("logo.png", "logo-512.png", "logo-128.png", "logo.ico"):
         p = os.path.join(OUT, n)
         print(f"{n:14s} {os.path.getsize(p) / 1024:8.1f} KB")
