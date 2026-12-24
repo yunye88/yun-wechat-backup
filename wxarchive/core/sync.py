@@ -124,10 +124,10 @@ def sync(account: Account, archive_path: str, key_file: str,
 
         extractor = KeyExtractor(str(account.db_storage), log=lambda m: out("log", text=m))
         keys = extractor.extract(cached)
-        total, found = extractor.coverage()
+        found, total = extractor.coverage()      # (命中库数, 库总数)
         report.keys_found, report.keys_total = found, total
         out("stage", key="keys_done", title="密钥就绪",
-            detail="%d/%d 个库" % (found, total))
+            detail="命中 %d/%d 个库" % (found, total))
         if not keys:
             report.error = "未能获取任何数据库密钥"
             for stat in extractor.stats:
@@ -141,7 +141,8 @@ def sync(account: Account, archive_path: str, key_file: str,
         targets = [db for db in extractor.databases if _wanted(db["rel"])]
         order = {"contact/contact.db": 0, "session/session.db": 1}
         targets.sort(key=lambda d: (order.get(d["rel"], 2), d["rel"]))
-        out("stage", key="decrypt", title="解密并入库", total=len(targets))
+        out("stage", key="decrypt", title="解密并入库", total=len(targets),
+            detail="共 %d 个库待解密" % len(targets))
 
         for index, db in enumerate(targets, 1):
             rel = db["rel"]

@@ -561,6 +561,7 @@ class KeyExtractor:
         return {salt: key.hex() for salt, key in self.keys.items()}
 
     def coverage(self) -> tuple[int, int]:
+        """返回 (已拿到钥匙的库数, 库总数)，顺序固定，别反过来解包。"""
         return len(self.keys), len(self.by_salt)
 
 
