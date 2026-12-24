@@ -127,16 +127,28 @@
   }
 
   /* ------------------------------------------------ 引导流程 */
-  const onboardEl = $("#onboard");
   const introEl = $("#ob-intro");
   const runEl = $("#ob-run");
   const doneEl = $("#ob-done");
 
   function showStage(which) {
     [introEl, runEl, doneEl].forEach((el) => el.classList.add("hidden"));
-    if (which) {
-      which.classList.remove("hidden");
-      onboardEl.classList.remove("hidden");
+    if (which) which.classList.remove("hidden");
+  }
+
+  /** 引导页的静止态：没扫过就邀请扫描，扫过就显示已有档案 */
+  function prepareOnboard() {
+    if (S.scanning) return;
+    const s = S.stats || {};
+    const has = (s.messages || 0) > 0;
+    showStage(introEl);
+    const txt = $("#btn-scan-text");
+    if (txt) txt.textContent = has ? "重新扫描" : "扫描微信";
+    const arc = $("#ob-archive");
+    if (arc) {
+      arc.textContent = has
+        ? `已有档案：${fmtNum(s.conversations)} 个会话 · ${fmtNum(s.messages)} 条消息`
+        : "";
     }
   }
 
@@ -150,8 +162,8 @@
 
   function setProgress(pct) {
     pct = Math.max(0, Math.min(100, pct));
-    const bar = $("#ob-progress");
-    if (bar) bar.style.width = pct + "%";
+    const ring = $("#ring");
+    if (ring) ring.style.strokeDashoffset = String(276.5 * (1 - pct / 100));
     const txt = $("#pct");
     if (txt) txt.textContent = Math.round(pct) + "%";
   }
@@ -178,6 +190,7 @@
   }
 
   async function startFlow() {
+    S.scanning = true;
     showStage(runEl);
     resetRun();
     setStep(1);
@@ -212,6 +225,7 @@
 
   function onFinished(report) {
     const r = report || {};
+    S.scanning = false;
     setStep(5);
     setProgress(100);
     $("#run-title").textContent = "归档完成";
@@ -299,12 +313,12 @@
   }
 
   /* ------------------------------------------------ 主界面 */
-  async function enterMain() {
+  async function enterMain(view) {
     document.body.classList.add("in-app");
     $("#app").classList.remove("hidden");
     await loadStats();
     await loadConvs();
-    setView("chats");
+    setView(view || "chats");
   }
 
   async function loadStats() {
@@ -497,7 +511,7 @@
       else b.removeAttribute("aria-current");
     });
 
-    ["chats", "search", "export", "settings"].forEach((name) => {
+    ["chats", "search", "export", "settings", "onboard"].forEach((name) => {
       const el = $("#view-" + name);
       if (el) el.classList.toggle("hidden", name !== v);
     });
@@ -505,6 +519,7 @@
     if (v !== "chats") document.body.classList.remove("chat-open");
     if (v === "search") setTimeout(() => $("#search-input").focus(), 60);
     if (v === "export") { renderScopeHint(); renderFmtHint(); }
+    if (v === "onboard") prepareOnboard();
     if (v === "settings") loadSettings();
   }
 
@@ -863,14 +878,13 @@
 
   $("#btn-resync").addEventListener("click", async () => {
     if (!confirm("重新同步会再扫一遍微信数据，补齐新增的消息。可能需要几分钟。继续？")) return;
-    setView("chats");
+    setView("onboard");
     await startFlow();
   });
 
   $("#btn-open-data").addEventListener("click", () => api.open_data_dir());
 
   $("#btn-enter").addEventListener("click", async () => {
-    onboardEl.classList.add("hidden");
     await loadStats();
     await loadConvs();
     setView("chats");
@@ -904,27 +918,22 @@
     const s = await api.stats();
     const hasData = !!(s && s.ok && s.messages > 0);
 
-    // 界面一直是主界面，引导卡只在没有数据时冒出来
+    const target = (location.hash || "").replace("#", "");
+    const known = ["chats", "search", "export", "settings", "onboard"];
+    const startView = known.includes(target) ? target : (hasData ? "chats" : "onboard");
+
     try {
-      await enterMain();
-      const target = (location.hash || "").replace("#", "");
+      await enterMain(startView);
       if (target.startsWith("conv=")) {
         const id = Number(target.slice(5));
         if (id) await openConv(id);
-      } else if (["chats", "search", "export", "settings"].includes(target)) {
-        setView(target);
       }
     } catch (err) {
-      // 首次运行还没有归档库时，主界面可能取不到数据，别让引导卡跟着消失
+      // 首次运行还没有归档库时，主界面可能取不到数据，别让引导页跟着消失
       console.error("启动时加载数据失败：", err);
       document.body.classList.add("in-app");
       $("#app").classList.remove("hidden");
-    }
-
-    if (hasData) {
-      onboardEl.classList.add("hidden");
-    } else {
-      showStage(introEl);
+      setView(hasData ? "chats" : "onboard");
     }
   });
 })();

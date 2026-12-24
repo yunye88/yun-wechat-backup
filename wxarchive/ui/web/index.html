@@ -39,6 +39,7 @@
     </div>
 
     <nav class="nav" id="nav">
+      <button class="sidebar-item" data-view="onboard"><svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>引导</button>
       <button class="sidebar-item" data-view="chats"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>会话</button>
       <button class="sidebar-item" data-view="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>搜索</button>
       <button class="sidebar-item" data-view="export"><svg class="ico" aria-hidden="true"><use href="#i-export"/></svg>导出</button>
@@ -50,6 +51,83 @@
 
   <main class="content">
 
+    <!-- 引导 / 扫描 -->
+    <section id="view-onboard" class="view hidden">
+      <div class="onboard-page">
+        <div class="ob-card">
+
+          <!-- 阶段一：介绍 -->
+          <div id="ob-intro" class="ob-stage">
+            <img class="ob-hero" src="assets/logo.png" alt="">
+            <div>
+              <h1 class="t-title-1 ob-name">云微信备份</h1>
+              <p class="ob-byline">v1.0.0　·　雲晔</p>
+            </div>
+            <p class="ob-lede ob-lede--center">把微信里看不见的聊天记录，变成可查、可导出的明文。全程只在这台电脑上完成。</p>
+            <ul class="points">
+              <li><b>全程本地</b>只读一份数据库快照，数据不出这台电脑</li>
+              <li><b>可查可导</b>全文搜索、单条复制、整表导出成表格</li>
+              <li><b>可选加密</b>导出时加一道密码，明文不落盘</li>
+            </ul>
+            <p id="ob-archive" class="ob-meta"></p>
+            <button id="btn-scan" class="btn btn--prominent btn--lg ob-cta">
+              <svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>
+              <span id="btn-scan-text">扫描微信</span>
+            </button>
+            <p class="ob-meta">不会改动微信文件，首次约 1–3 分钟</p>
+          </div>
+
+          <!-- 阶段二：运行 -->
+          <div id="ob-run" class="ob-stage hidden">
+            <div class="ring-wrap">
+              <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+                <circle class="ring-track" cx="50" cy="50" r="44"/>
+                <circle id="ring" class="ring-bar" cx="50" cy="50" r="44"/>
+              </svg>
+              <span id="pct" class="ring-txt">0%</span>
+            </div>
+            <div>
+              <div id="run-title" class="t-title-3">准备中</div>
+              <div id="run-sub" class="ob-meta"></div>
+            </div>
+            <ol class="steps" id="steps">
+              <li class="step" data-step="1"><i></i>扫描目录</li>
+              <li class="step" data-step="2"><i></i>取出密钥</li>
+              <li class="step" data-step="3"><i></i>解密数据库</li>
+              <li class="step" data-step="4"><i></i>建立索引</li>
+            </ol>
+            <div class="ob-status"><b id="task-text" class="task-text"></b></div>
+            <div class="counters">
+              <div class="counter"><b id="c-contacts">0</b><span>联系人</span></div>
+              <div class="counter"><b id="c-convs">0</b><span>会话</span></div>
+              <div class="counter"><b id="c-msgs">0</b><span>消息</span></div>
+            </div>
+            <details class="log-box">
+              <summary>运行日志</summary>
+              <div id="log" class="log"></div>
+            </details>
+          </div>
+
+          <!-- 阶段三：完成 -->
+          <div id="ob-done" class="ob-stage hidden">
+            <div class="done-mark done-mark--lg">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg>
+            </div>
+            <h2 class="t-title-2">归档完成</h2>
+            <p id="done-text" class="ob-lede ob-lede--center"></p>
+            <div id="done-counters" class="counters"></div>
+            <p id="done-warn" class="ob-meta"></p>
+            <div class="ob-actions">
+              <button id="btn-enter" class="btn btn--prominent">开始浏览</button>
+              <button id="btn-resync" class="btn btn--tinted">重新同步</button>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+
     <!-- 会话 -->
     <section id="view-chats" class="view">
       <div class="chats-split">
@@ -58,78 +136,6 @@
             <h2 class="t-title-3">会话</h2>
             <span id="conv-count" class="t-caption-1 t-secondary"></span>
           </header>
-          <!-- 引导卡：首次使用直接长在会话栏里，不再单独占一屏 -->
-          <div id="onboard" class="onboard">
-            <div class="onboard-inner">
-
-              <!-- 阶段一：介绍 -->
-              <div id="ob-intro" class="ob-stage">
-                <div class="ob-brand">
-                  <img class="ob-logo" src="assets/logo-128.png" alt="">
-                  <div class="ob-brand-text">
-                    <div class="ob-title">云微信备份</div>
-                    <div class="ob-meta">v1.0.0　·　雲晔</div>
-                  </div>
-                </div>
-                <p class="ob-lede">把微信里看不见的聊天记录，变成可查、可导出的明文。全程只在这台电脑上完成。</p>
-                <button id="btn-scan" class="btn btn--prominent btn--block">
-                  <svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>
-                  扫描微信
-                </button>
-                <p class="ob-meta">不会改动微信文件，首次约 1–3 分钟</p>
-              </div>
-
-              <!-- 阶段二：运行 -->
-              <div id="ob-run" class="ob-stage hidden">
-                <div class="ob-brand">
-                  <img class="ob-logo" src="assets/logo-128.png" alt="">
-                  <div class="ob-brand-text">
-                    <div class="ob-title" id="run-title">准备中</div>
-                    <div class="ob-meta" id="run-sub"></div>
-                  </div>
-                </div>
-                <ol class="steps" id="steps">
-                  <li class="step" data-step="1"><i></i>扫描目录</li>
-                  <li class="step" data-step="2"><i></i>取密钥</li>
-                  <li class="step" data-step="3"><i></i>解密</li>
-                  <li class="step" data-step="4"><i></i>建索引</li>
-                </ol>
-                <div class="ob-bar"><span id="ob-progress"></span></div>
-                <div class="ob-status">
-                  <b id="task-text" class="task-text"></b>
-                  <span id="pct">0%</span>
-                </div>
-                <div class="counters">
-                  <div class="counter"><b id="c-contacts">0</b><span>联系人</span></div>
-                  <div class="counter"><b id="c-convs">0</b><span>会话</span></div>
-                  <div class="counter"><b id="c-msgs">0</b><span>消息</span></div>
-                </div>
-                <details class="log-box">
-                  <summary>运行日志</summary>
-                  <div id="log" class="log"></div>
-                </details>
-              </div>
-
-              <!-- 阶段三：完成 -->
-              <div id="ob-done" class="ob-stage hidden">
-                <div class="ob-done-row">
-                  <div class="done-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg></div>
-                  <div class="ob-brand-text">
-                    <div class="ob-title">归档完成</div>
-                    <div class="ob-meta" id="done-text"></div>
-                  </div>
-                </div>
-                <div id="done-counters" class="counters"></div>
-                <p id="done-warn" class="ob-meta"></p>
-                <div class="ob-actions">
-                  <button id="btn-enter" class="btn btn--prominent btn--sm">开始浏览</button>
-                  <button id="btn-resync" class="btn btn--tinted btn--sm">重新同步</button>
-                </div>
-              </div>
-
-            </div>
-          </div>
-
           <div class="panel-search">
             <input id="conv-filter" class="field" type="search" placeholder="筛选会话">
           </div>
@@ -306,6 +312,7 @@
 
 <!-- 窄屏底部导航 -->
 <nav class="tabbar" id="tabbar">
+  <button class="tab" data-view="onboard"><svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>引导</button>
   <button class="tab" data-view="chats"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>会话</button>
   <button class="tab" data-view="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>搜索</button>
   <button class="tab" data-view="export"><svg class="ico" aria-hidden="true"><use href="#i-export"/></svg>导出</button>
