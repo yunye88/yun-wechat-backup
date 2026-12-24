@@ -905,13 +905,20 @@
     const hasData = !!(s && s.ok && s.messages > 0);
 
     // 界面一直是主界面，引导卡只在没有数据时冒出来
-    await enterMain();
-    const target = (location.hash || "").replace("#", "");
-    if (target.startsWith("conv=")) {
-      const id = Number(target.slice(5));
-      if (id) await openConv(id);
-    } else if (["chats", "search", "export", "settings"].includes(target)) {
-      setView(target);
+    try {
+      await enterMain();
+      const target = (location.hash || "").replace("#", "");
+      if (target.startsWith("conv=")) {
+        const id = Number(target.slice(5));
+        if (id) await openConv(id);
+      } else if (["chats", "search", "export", "settings"].includes(target)) {
+        setView(target);
+      }
+    } catch (err) {
+      // 首次运行还没有归档库时，主界面可能取不到数据，别让引导卡跟着消失
+      console.error("启动时加载数据失败：", err);
+      document.body.classList.add("in-app");
+      $("#app").classList.remove("hidden");
     }
 
     if (hasData) {
