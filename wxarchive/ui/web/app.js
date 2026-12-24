@@ -1040,6 +1040,15 @@
 
   $("#btn-open-data").addEventListener("click", () => api.open_data_dir());
 
+  /** 品牌区的仓库链接：交给系统浏览器打开，避免在窗口内跳走 */
+  const brandRepo = $("#brand-repo");
+  if (brandRepo) {
+    brandRepo.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      api.open_repo();
+    });
+  }
+
   /** 版本号只有一处真相（wxarchive/version.py），这里只负责显示 */
   async function fillVersion() {
     const r = await api.about();
@@ -1055,6 +1064,8 @@
     if (d && r.author) d.textContent = r.author;
     const e = $("#set-license");
     if (e && r.license) e.textContent = r.license;
+    const f = $("#brand-repo");
+    if (f && r.repo) { f.href = r.repo; f.title = r.repo; }
     document.title = `云微信备份 ${v}`;
   }
 

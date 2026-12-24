@@ -24,6 +24,7 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5l5.2 5.2L20 7"/></symbol>
     <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M3 12h18"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14.5V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4.5"/></symbol>
   </defs>
 </svg>
 
@@ -31,12 +32,18 @@
 <div id="app" class="split hidden">
   <aside class="sidebar">
     <div class="brand">
-      <img class="brand-logo" src="assets/logo-128.png" alt="">
+      <img class="brand-logo" src="assets/logo-512.png" alt="">
       <div class="brand-text">
         <div class="brand-name">云微信备份</div>
         <div class="brand-sub" id="brand-ver">v1.0.0 · 雲晔</div>
       </div>
     </div>
+
+    <a class="brand-repo" id="brand-repo" href="https://github.com/yunye88/yun-wechat-backup"
+       title="https://github.com/yunye88/yun-wechat-backup">
+      <svg class="ico" aria-hidden="true"><use href="#i-link"/></svg>
+      <span>GitHub 开源仓库</span>
+    </a>
 
     <nav class="nav" id="nav">
       <button class="sidebar-item" data-view="onboard"><svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>引导</button>

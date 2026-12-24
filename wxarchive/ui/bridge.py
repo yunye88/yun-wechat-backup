@@ -555,10 +555,21 @@ class Api:
 
     def about(self) -> dict:
         """界面上的版本号只从这里取，别在前端写死。"""
-        from ..version import APP_AUTHOR, APP_LICENSE, __version__
+        from ..version import APP_AUTHOR, APP_LICENSE, REPO_URL, __version__
         return {"ok": True, "version": __version__,
                 "author": APP_AUTHOR, "license": APP_LICENSE,
+                "repo": REPO_URL,
                 "wxid": self.self_wxid}
+
+    def open_repo(self) -> dict:
+        """用系统默认浏览器打开 GitHub 仓库主页。"""
+        from ..version import REPO_URL
+        try:
+            import webbrowser
+            webbrowser.open(REPO_URL)
+            return {"ok": True, "url": REPO_URL}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "url": REPO_URL}
 
     def conversation_text(self, conv_id: int, limit: int = 0) -> dict:
         """整段会话转纯文本，供界面「复制整段对话」。"""
