@@ -233,11 +233,22 @@ def step_release(version: str, note: str, exe: Path | None) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="云微信备份发版")
-    ap.add_argument("kind", choices=["publish", "patch", "minor", "major"])
+    ap.add_argument("kind", nargs="?", default="publish",
+                    choices=["publish", "patch", "minor", "major"])
     ap.add_argument("note", nargs="*", help="这一版改了什么")
     ap.add_argument("--no-build", action="store_true", help="跳过打包")
+    ap.add_argument("--build-only", action="store_true",
+                    help="只打包，不提交、不打标签、不发版")
     ap.add_argument("--dry-run", action="store_true", help="只说不动")
     args = ap.parse_args()
+
+    if args.build_only:
+        if args.dry_run:
+            print("（演练模式）会打包到 dist\\%s" % EXE_NAME)
+            return 0
+        exe = step_build()
+        print("完成：%s（%.1f MB）" % (exe, exe.stat().st_size / 1048576))
+        return 0
 
     old = current_version()
     new = old if args.kind == "publish" else bump(old, args.kind)
