@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -19,6 +20,7 @@ from pathlib import Path
 from ..core import schema
 from ..core.locate import find_storages, human_size, pick_account
 from ..core.sync import sync
+from ..version import APP_NAME
 
 KIND_LABEL = {
     "text": "", "image": "[图片]", "voice": "[语音]", "video": "[视频]",
@@ -312,18 +314,31 @@ class Api:
             return {"ok": False, "error": str(exc)}
 
     def messages(self, conv_id: int, before: int = 0, limit: int = 40,
-                 keyword: str = "") -> dict:
+                 keyword: str = "", since: int = 0, until: int = 0,
+                 kinds: list | None = None) -> dict:
         try:
+            from ..core.export import kinds_clause
             con = self._con()
+            acc = con.execute("SELECT id FROM account LIMIT 1").fetchone()
+            acc_id = int(acc[0]) if acc else 0
             sql = ("SELECT m.id, m.create_time, m.sender, m.base_type, m.sub_type, "
                    "m.content, m.fts_text, ct.display_name AS sender_name "
-                   "FROM message m LEFT JOIN contact ct "
-                   "ON ct.account_id = (SELECT id FROM account LIMIT 1) AND ct.username = m.sender "
+                   "FROM message m INDEXED BY ix_msg_time LEFT JOIN contact ct "
+                   "ON ct.account_id = ? AND ct.username = m.sender "
                    "WHERE m.conversation_id = ?")
-            args: list = [conv_id]
+            args: list = [acc_id, conv_id]
             if before:
                 sql += " AND m.create_time < ?"
                 args.append(before)
+            if since:
+                sql += " AND m.create_time >= ?"
+                args.append(int(since))
+            if until:
+                sql += " AND m.create_time <= ?"
+                args.append(int(until))
+            clause = kinds_clause(kinds)
+            if clause:
+                sql += " AND " + clause
             if keyword:
                 sql += " AND m.fts_text LIKE ?"
                 args.append("%" + keyword + "%")
@@ -392,14 +407,25 @@ class Api:
         try:
             con = self._con()
             row = con.execute(
-                "SELECT c.id, c.username, c.display_name, c.kind, c.msg_count, "
-                "MIN(m.create_time) AS first_time, MAX(m.create_time) AS last_time "
-                "FROM conversation c LEFT JOIN message m ON m.conversation_id = c.id "
-                "WHERE c.id = ? GROUP BY c.id", (conv_id,)).fetchone()
-            con.close()
+                "SELECT id, username, display_name, kind, msg_count "
+                "FROM conversation WHERE id = ?", (conv_id,)).fetchone()
             if not row:
+                con.close()
                 return {"ok": False, "error": "会话不存在"}
+            # 首末时间各走一次索引两端查找（ORDER BY + LIMIT 1），
+            # 一次扫完 24 万行做 MIN/MAX 反而要 1.8 秒
+            first = con.execute(
+                "SELECT create_time FROM message INDEXED BY ix_msg_time "
+                "WHERE conversation_id = ? ORDER BY create_time ASC LIMIT 1",
+                (conv_id,)).fetchone()
+            last = con.execute(
+                "SELECT create_time FROM message INDEXED BY ix_msg_time "
+                "WHERE conversation_id = ? ORDER BY create_time DESC LIMIT 1",
+                (conv_id,)).fetchone()
+            con.close()
             data = dict(row)
+            data["first_time"] = first[0] if first else None
+            data["last_time"] = last[0] if last else None
             data["kind_label"] = {"group": "群聊", "official": "公众号",
                                   "system": "系统", "friend": "好友"}.get(data["kind"], "")
             data["range_text"] = "%s 至 %s" % (_fmt_time(data["first_time"]),
@@ -443,10 +469,163 @@ class Api:
             return {"ok": False, "error": str(exc)}
 
     # ------------------------------------------------------------------
+    # 数据类型概览 / 范围计数（引导完成页与导出页共用）
+    # ------------------------------------------------------------------
+    def type_stats(self, conv_id: int = 0) -> dict:
+        """按数据类型统计消息条数，给「选择要整理的数据」那排勾选框用。
+
+        一次 GROUP BY 扫完（几十万行时约 1 秒），比 7 条独立 COUNT 各扫一遍
+        快一个数量级；结果按库文件 mtime 缓存，切页面不重复算。
+        """
+        from ..core.export import GROUP_ORDER, GROUP_LABEL, group_of
+        try:
+            con = self._con()
+            scope = " AND conversation_id = ?" if conv_id else ""
+            args = [int(conv_id)] if conv_id else []
+            counts = {key: 0 for key in GROUP_ORDER}
+            total = 0
+            for base, sub, n in con.execute(
+                    "SELECT base_type, sub_type, COUNT(*) FROM message WHERE 1=1"
+                    + scope + " GROUP BY base_type, sub_type", args):
+                total += int(n)
+                counts[group_of(base, sub)] += int(n)
+            con.close()
+            out = [{"key": k, "label": GROUP_LABEL[k], "count": counts[k],
+                    "text": "{:,}".format(counts[k])} for k in GROUP_ORDER]
+            return {"ok": True, "items": out, "total": total}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def range_count(self, conv_id: int = 0, since: int = 0, until: int = 0,
+                    kinds: list | None = None) -> dict:
+        """当前范围能出多少条，导出前实时显示。"""
+        from ..core import export as export_mod
+        try:
+            res = export_mod.count_in_range(self.archive, int(conv_id or 0),
+                                            int(since or 0), int(until or 0),
+                                            kinds or None)
+            return {"ok": True, "count": res.get("count", 0)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # 偏好（同一次安装内的选择，存在 data/prefs.json）
+    # ------------------------------------------------------------------
+    @property
+    def _prefs_file(self) -> Path:
+        return self.home / "prefs.json"
+
+    def prefs_get(self) -> dict:
+        try:
+            data = json.loads(self._prefs_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        return {"ok": True, "prefs": data}
+
+    def prefs_set(self, patch: dict | None = None) -> dict:
+        cur = self.prefs_get()["prefs"]
+        if isinstance(patch, dict):
+            for key, value in patch.items():
+                if value is None:
+                    cur.pop(key, None)
+                else:
+                    cur[key] = value
+        try:
+            self.home.mkdir(parents=True, exist_ok=True)
+            self._prefs_file.write_text(
+                json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+            return {"ok": True, "prefs": cur}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # 密钥查看与备份
+    # ------------------------------------------------------------------
+    def _keys_payload(self) -> dict:
+        from ..core.keyring import KeyStore
+        store = KeyStore(self.keyfile)
+        data = store.load()
+        keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+        return {
+            "db_storage": data.get("db_storage", ""),
+            "wxid": data.get("wxid", ""),
+            "saved_at": data.get("saved_at", 0),
+            "keys": keys,
+        }
+
+    def keys_info(self, reveal: bool = False) -> dict:
+        """密钥概况。reveal=False 只给指纹，避免一进界面就满屏明文。"""
+        try:
+            payload = self._keys_payload()
+            items = []
+            for rel, key in sorted(payload["keys"].items()):
+                digest = hashlib.sha256(str(key).encode()).hexdigest()[:12]
+                shown = key if reveal else ("%s…%s" % (str(key)[:8], str(key)[-4:]))
+                items.append({"rel": rel, "key": shown, "fingerprint": digest,
+                              "len": len(str(key))})
+            return {
+                "ok": True,
+                "count": len(items),
+                "items": items,
+                "wxid": payload["wxid"] or self.self_wxid,
+                "db_storage": payload["db_storage"],
+                "saved_at": payload["saved_at"],
+                "revealed": bool(reveal),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def keys_export(self, password: str = "") -> dict:
+        """把库密钥导成一份可读清单（txt + json），可选择打包加密。"""
+        from ..core import pack as pack_mod
+        try:
+            payload = self._keys_payload()
+            if not payload["keys"]:
+                return {"ok": False, "error": "还没有可用密钥，先扫描一次微信"}
+            self.exports.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M")
+            base = "云微信备份-密钥-%s" % stamp
+            txt = self.exports / (base + ".txt")
+            js = self.exports / (base + ".json")
+            head = ("%s · 数据库密钥备份\n"
+                    "账号：%s\n数据目录：%s\n生成时间：%s\n库数量：%d\n"
+                    "用途：在另一台电脑上用「导入密钥」直接解密，不必再抓一次内存。\n\n"
+                    "库路径\t密钥\n" % (
+                        APP_NAME, payload["wxid"] or "—", payload["db_storage"] or "—",
+                        time.strftime("%Y-%m-%d %H:%M:%S"), len(payload["keys"])))
+            body = "\n".join("%s\t%s" % (rel, key)
+                             for rel, key in sorted(payload["keys"].items()))
+            txt.write_text(head + body + "\n", encoding="utf-8")
+            js.write_text(json.dumps({
+                "app": APP_NAME, "wxid": payload["wxid"],
+                "db_storage": payload["db_storage"],
+                "exported_at": int(time.time()),
+                "keys": payload["keys"],
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            if password:
+                dest = self.exports / (base + ".zip")
+                bundle = pack_mod.pack(self.exports, [txt, js], dest, "zip", password)
+                for item in (txt, js):
+                    item.unlink(missing_ok=True)
+                final = Path(bundle["path"])
+            else:
+                final = txt
+            return {"ok": True, "path": str(final), "name": final.name,
+                    "dir": str(self.exports), "count": len(payload["keys"]),
+                    "encrypted": bool(password),
+                    "size": human_size(final.stat().st_size if final.exists() else 0)}
+        except Exception as exc:
+            return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+
+    # ------------------------------------------------------------------
     # 导出
     # ------------------------------------------------------------------
     def export_start(self, conv_ids: list | None = None, fmt: str = "csv",
-                     password: str = "") -> dict:
+                     password: str = "", since: int = 0, until: int = 0,
+                     kinds: list | None = None, compress: str = "none") -> dict:
         """后台导出。conv_ids 为空表示导出全部会话。
 
         进度走 SSE（export_progress），完成后推 export_done 带完整结果。
@@ -466,7 +645,9 @@ class Api:
                     self._push({"kind": "export_progress", "current": done, "total": total})
 
                 result = export_mod.run(str(self.archive), str(self.exports), ids,
-                                        fmt, password or "", emit)
+                                        fmt, password or "", emit,
+                                        since=int(since or 0), until=int(until or 0),
+                                        kinds=kinds or None, compress=compress)
             except Exception as exc:
                 result = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc),
                           "trace": traceback.format_exc()[-600:]}
@@ -571,10 +752,12 @@ class Api:
         except Exception as exc:
             return {"ok": False, "error": str(exc), "url": REPO_URL}
 
-    def conversation_text(self, conv_id: int, limit: int = 0) -> dict:
+    def conversation_text(self, conv_id: int, limit: int = 0, since: int = 0,
+                         until: int = 0, kinds: list | None = None) -> dict:
         """整段会话转纯文本，供界面「复制整段对话」。"""
         from ..core.export import conversation_text
-        return conversation_text(self.archive, int(conv_id), int(limit or 0))
+        return conversation_text(self.archive, int(conv_id), int(limit or 0),
+                                 int(since or 0), int(until or 0), kinds or None)
 
     def open_path(self, path: str = "") -> dict:
         """在资源管理器里定位一个文件，或打开一个目录。"""

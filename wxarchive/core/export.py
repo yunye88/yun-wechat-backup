@@ -142,13 +142,97 @@ def _load_context(con: sqlite3.Connection):
     return (dict(acc) if acc else {}), convs, names
 
 
-def _iter_messages(con: sqlite3.Connection, conv_id: int):
-    """按时间正序取一个会话的全部消息（走 ix_msg_time，不会全表排序）。"""
+# 数据类型的 SQL 片段。界面上的勾选项直接翻成 WHERE 条件，
+# 而不是把几十万行读进 Python 再过滤——快照库有 ix_msg_time 可用。
+GROUP_SQL = {
+    "text": "(base_type = 1 OR (base_type = 49 AND sub_type = 57))",
+    "image": "(base_type = 3)",
+    "file": "(base_type = 49 AND sub_type = 6)",
+    "link": "(base_type = 49 AND sub_type = 5)",
+    "av": "(base_type IN (34, 43))",
+    "sticker": "(base_type = 47 OR (base_type = 49 AND sub_type = 8))",
+}
+GROUP_LABEL = {
+    "text": "文字", "image": "图片", "file": "文件", "link": "链接",
+    "av": "语音视频", "sticker": "表情", "other": "其他",
+}
+GROUP_ORDER = ("text", "image", "file", "link", "av", "sticker", "other")
+
+_OTHER_SQL = "NOT (%s)" % " OR ".join(GROUP_SQL[k] for k in GROUP_SQL)
+
+
+def group_of(base_type: int, sub_type: int) -> str:
+    """单条消息 → 类型组。必须和上面的 GROUP_SQL 保持一个字不差的对齐。"""
+    b, s = int(base_type or 0), int(sub_type or 0)
+    if b == 1 or (b == 49 and s == 57):
+        return "text"
+    if b == 3:
+        return "image"
+    if b == 49 and s == 6:
+        return "file"
+    if b == 49 and s == 5:
+        return "link"
+    if b in (34, 43):
+        return "av"
+    if b == 47 or (b == 49 and s == 8):
+        return "sticker"
+    return "other"
+
+
+def kinds_clause(kinds) -> str:
+    """勾选的类型组 → SQL 条件。未勾选或全选都返回空串（=不限）。"""
+    if not kinds:
+        return ""
+    picked = [k for k in kinds if k in GROUP_SQL or k == "other"]
+    if not picked or len(set(picked)) >= len(GROUP_SQL) + 1:
+        return ""
+    parts = [_OTHER_SQL if k == "other" else GROUP_SQL[k] for k in picked]
+    return "(" + " OR ".join(parts) + ")"
+
+
+def _where(flt) -> tuple[str, list]:
+    """把过滤条件翻成 (SQL 片段, 参数)。flt 支持 since / until / kinds。"""
+    if not flt:
+        return "", []
+    sql, args = "", []
+    since = int(flt.get("since") or 0)
+    until = int(flt.get("until") or 0)
+    if since:
+        sql += " AND create_time >= ?"
+        args.append(since)
+    if until:
+        sql += " AND create_time <= ?"
+        args.append(until)
+    clause = kinds_clause(flt.get("kinds"))
+    if clause:
+        sql += " AND " + clause
+    return sql, args
+
+
+def _iter_messages(con: sqlite3.Connection, conv_id: int, flt=None):
+    """按时间正序取一个会话的消息（走 ix_msg_time，不会全表排序）。"""
+    where, args = _where(flt)
     cursor = con.execute(
         "SELECT create_time, sender, base_type, sub_type, content, fts_text "
-        "FROM message WHERE conversation_id = ? ORDER BY create_time", (conv_id,))
+        "FROM message WHERE conversation_id = ?" + where + " ORDER BY create_time",
+        [conv_id] + args)
     for row in cursor:
         yield row
+
+
+def count_messages(con: sqlite3.Connection, conv_ids=None, flt=None) -> int:
+    """按同一套过滤条件数一共多少条，用于进度条分母。"""
+    where, args = _where(flt)
+    sql = "SELECT COUNT(*) FROM message WHERE 1 = 1" + where
+    params = list(args)
+    if conv_ids:
+        sql += " AND conversation_id IN (%s)" % ",".join("?" * len(conv_ids))
+        params += [int(c) for c in conv_ids]
+    try:
+        row = con.execute(sql, params).fetchone()
+        return int(row[0] if row else 0)
+    except sqlite3.Error:
+        return 0
 
 
 def _shape(row, names: dict, self_wxid: str) -> dict:
@@ -169,8 +253,10 @@ def _shape(row, names: dict, self_wxid: str) -> dict:
 
 
 # ---------------------------------------------------------------- 写 CSV
-def _write_csv(path: Path, conv_ids: list[int], con, convs, names, self_wxid, emit):
-    total = sum(convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
+def _write_csv(path: Path, conv_ids: list[int], con, convs, names, self_wxid, emit,
+               flt=None):
+    total = count_messages(con, conv_ids, flt) or sum(
+        convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
     done = 0
     with open(path, "w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh, quoting=csv.QUOTE_MINIMAL)
@@ -179,7 +265,7 @@ def _write_csv(path: Path, conv_ids: list[int], con, convs, names, self_wxid, em
             meta = convs.get(cid) or {}
             conv_name = meta.get("display_name") or meta.get("username") or str(cid)
             conv_kind = CONV_KIND.get(meta.get("kind"), "会话")
-            for row in _iter_messages(con, cid):
+            for row in _iter_messages(con, cid, flt):
                 m = _shape(row, names, self_wxid)
                 writer.writerow([conv_name, conv_kind, m["time_text"],
                                  m["sender_name"], "我" if m["is_self"] else "对方",
@@ -818,8 +904,10 @@ def _bubble_inner(kind: str, content: str, text: str, img_src: str = "") -> str:
 
 
 def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
-                self_wxid, account: str, emit, image_key: bytes | None = None):
-    total = sum(convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
+                self_wxid, account: str, emit, image_key: bytes | None = None,
+                flt=None):
+    total = count_messages(con, conv_ids, flt) or sum(
+        convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
     stamp = _fmt_time(time.time())
     done = 0
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -842,7 +930,7 @@ def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
             prev_day = ""
             prev_time = 0
             prev_sender = None
-            for row in _iter_messages(con, cid):
+            for row in _iter_messages(con, cid, flt):
                 m = _shape(row, names, self_wxid)
                 ts = m["time"] or 0
                 local_type = ((row["sub_type"] or 0) << 32) | (row["base_type"] or 0)
@@ -880,8 +968,11 @@ def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
                 img_src = ""
                 if kind == "image":
                     img_src = _resolve_image(meta.get("username") or "", raw,
-                                             path.parent / "assets" / "img",
+                                             path.parent / (path.stem + "_assets") / "img",
                                              self_wxid, image_key)
+                    if img_src:
+                        # 图片目录跟着本次导出走，多次导出互不覆盖
+                        img_src = path.stem + "_assets/" + img_src.split("assets/", 1)[-1]
                 if kind == "text" or (row["base_type"] == 1):
                     inner = '<div class="bubble">%s</div>' % (
                         html.escape(m["text"]) or '<div class="placeholder">（空）</div>')
@@ -913,8 +1004,9 @@ def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
 
 # ---------------------------------------------------------------- 写 TXT
 def _write_txt(path: Path, conv_ids: list[int], con, convs, names, self_wxid,
-               account: str, emit):
-    total = sum(convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
+               account: str, emit, flt=None):
+    total = count_messages(con, conv_ids, flt) or sum(
+        convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
     done = 0
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("%s · 聊天记录导出\n" % APP_NAME)
@@ -925,10 +1017,12 @@ def _write_txt(path: Path, conv_ids: list[int], con, convs, names, self_wxid,
             conv_name = meta.get("display_name") or meta.get("username") or str(cid)
             conv_kind = CONV_KIND.get(meta.get("kind"), "会话")
             count = meta.get("msg_count") or 0
+            if flt:
+                count = count_messages(con, [cid], flt)
             fh.write("\n" + "=" * 60 + "\n")
             fh.write("会话：%s\n类型：%s　消息数：%s\n" % (conv_name, conv_kind, f"{count:,}"))
             fh.write("=" * 60 + "\n\n")
-            for row in _iter_messages(con, cid):
+            for row in _iter_messages(con, cid, flt):
                 m = _shape(row, names, self_wxid)
                 fh.write("[%s] %s\n%s\n\n" % (
                     m["time_text"][:16], m["sender_name"], m["text"]))
@@ -940,8 +1034,9 @@ def _write_txt(path: Path, conv_ids: list[int], con, convs, names, self_wxid,
 
 # ---------------------------------------------------------------- 写 JSON
 def _write_json(path: Path, conv_ids: list[int], con, convs, names, self_wxid,
-                account: str, emit):
-    total = sum(convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
+                account: str, emit, flt=None):
+    total = count_messages(con, conv_ids, flt) or sum(
+        convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
     done = 0
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write('{"app": %s, "exported_at": %s, "account": %s, "conversations": [\n'
@@ -954,13 +1049,14 @@ def _write_json(path: Path, conv_ids: list[int], con, convs, names, self_wxid,
             head = {
                 "id": cid, "name": conv_name,
                 "kind": CONV_KIND.get(meta.get("kind"), "会话"),
-                "count": meta.get("msg_count") or 0,
+                "count": count_messages(con, [cid], flt) if flt
+                         else (meta.get("msg_count") or 0),
             }
             if idx:
                 fh.write(",\n")
             fh.write(json.dumps(head, ensure_ascii=False)[:-1] + ', "messages": [\n')
             first = True
-            for row in _iter_messages(con, cid):
+            for row in _iter_messages(con, cid, flt):
                 m = _shape(row, names, self_wxid)
                 if not first:
                     fh.write(",\n")
@@ -974,24 +1070,17 @@ def _write_json(path: Path, conv_ids: list[int], con, convs, names, self_wxid,
     return done
 
 
-# ---------------------------------------------------------------- 加密
-def _encrypt(files: list[Path], zip_path: Path, password: str) -> None:
-    import pyzipper
-    with pyzipper.AESZipFile(zip_path, "w", compression=pyzipper.ZIP_DEFLATED,
-                             encryption=pyzipper.WZ_AES) as zf:
-        zf.setpassword(password.encode("utf-8"))
-        zf.setencryption(pyzipper.WZ_AES, nbits=256)
-        for f in files:
-            zf.write(f, arcname=f.name)
-
-
 # ---------------------------------------------------------------- 入口
 def run(archive, out_dir, conv_ids=None, fmt="csv", password: str = "",
-        emit=None) -> dict:
-    """导出一批会话。返回 {ok, path, size, count, encrypted, files}。
+        emit=None, since=0, until=0, kinds=None, compress: str = "none") -> dict:
+    """导出一批会话。返回 {ok, path, size, count, encrypted, compress, files}。
 
-    conv_ids 为 None 表示全部会话；单个会话就传 [id]。
-    password 非空时输出一个 AES-256 加密的 zip，并删掉中间的明文文件。
+    conv_ids  为 None 表示全部会话；单个会话就传 [id]。
+    since/until  秒级时间戳，限定聊天记录的时间段（0 表示不限）。
+    kinds     要包含的数据类型组（text/image/file/link/av/sticker/other），
+              空或全选表示不限。
+    compress  none（只打包）/ zip（标准压缩）/ ultra（LZMA2 超级压缩）。
+    password  非空时 AES-256 加密，并删掉中间的明文文件。
     """
     archive = Path(archive)
     if not archive.exists():
@@ -999,6 +1088,20 @@ def run(archive, out_dir, conv_ids=None, fmt="csv", password: str = "",
     fmt = (fmt or "csv").lower()
     if fmt not in ("csv", "html", "txt", "json"):
         return {"ok": False, "error": "不支持的格式：%s" % fmt}
+    compress = (compress or "none").lower()
+    if compress not in ("none", "zip", "ultra"):
+        compress = "none"
+
+    flt = {}
+    if int(since or 0):
+        flt["since"] = int(since)
+    if int(until or 0):
+        flt["until"] = int(until)
+    picked = [k for k in (kinds or []) if k in GROUP_SQL or k == "other"]
+    if picked and len(picked) < len(GROUP_LABEL):
+        flt["kinds"] = picked
+    if not flt:
+        flt = None
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1032,30 +1135,56 @@ def run(archive, out_dir, conv_ids=None, fmt="csv", password: str = "",
         base = "%s-%s-%s" % (APP_NAME, label, stamp)
         plain = out_dir / ("%s.%s" % (base, fmt))
 
-        writers = {"csv": _write_csv, "html": _write_html,
-                   "txt": _write_txt, "json": _write_json}
+        if flt:
+            # 过滤后可能一条都不剩，早点说清楚，别生成空文件
+            hit = count_messages(con, wanted, flt)
+            if not hit:
+                return {"ok": False,
+                        "error": "所选时间段与数据类型里没有消息，换个范围再试"}
+
         if fmt == "csv":
-            count = _write_csv(plain, wanted, con, convs, names, self_wxid, emit)
+            count = _write_csv(plain, wanted, con, convs, names, self_wxid, emit, flt)
         elif fmt == "html":
             count = _write_html(plain, title, wanted, con, convs, names,
                                 self_wxid, account, emit,
-                                image_key=_load_image_key(archive))
+                                image_key=_load_image_key(archive), flt=flt)
         elif fmt == "txt":
             count = _write_txt(plain, wanted, con, convs, names, self_wxid,
-                               account, emit)
+                               account, emit, flt)
         else:
             count = _write_json(plain, wanted, con, convs, names, self_wxid,
-                                account, emit)
+                                account, emit, flt)
 
-        files = [plain]
-        encrypted = False
-        final = plain
-        if password:
-            zip_path = out_dir / ("%s.zip" % base)
-            _encrypt(files, zip_path, password)
-            plain.unlink(missing_ok=True)
-            final = zip_path
-            encrypted = True
+        # HTML 会把解出来的图片写进 <文件名>_assets/img，打包时要一起带走
+        targets = [plain]
+        assets = out_dir / (plain.stem + "_assets")
+        if assets.is_dir():
+            targets.append(assets)
+
+        from . import pack as pack_mod
+        if compress == "none" and not password:
+            final = plain
+            bundle = {"ok": True, "path": str(plain), "kind": "plain",
+                      "bytes": plain.stat().st_size, "raw_bytes": plain.stat().st_size,
+                      "ratio": 1.0}
+        else:
+            suffix = ".tar.xz" if (compress == "ultra" and not password) else ".zip"
+            dest = out_dir / (base + suffix)
+            bundle = pack_mod.pack(out_dir, targets, dest, compress, password,
+                                   emit=emit)
+            if not bundle.get("ok", False):
+                return {"ok": False, "error": bundle.get("error") or "打包失败"}
+            final = Path(bundle["path"])
+            # 明文只在打包时用一下，装进包里就该消失
+            for item in targets:
+                try:
+                    if item.is_file():
+                        item.unlink()
+                    elif item.is_dir():
+                        import shutil
+                        shutil.rmtree(item, ignore_errors=True)
+                except OSError:
+                    pass
 
         return {
             "ok": True,
@@ -1063,11 +1192,16 @@ def run(archive, out_dir, conv_ids=None, fmt="csv", password: str = "",
             "dir": str(out_dir),
             "name": final.name,
             "size": _human(final.stat().st_size if final.exists() else 0),
+            "bytes": bundle.get("bytes", 0),
+            "raw_bytes": bundle.get("raw_bytes", 0),
+            "ratio": round(bundle.get("ratio", 1.0), 3),
             "count": count,
             "conversations": len(wanted),
-            "encrypted": encrypted,
+            "encrypted": bool(password),
+            "compress": compress,
+            "kind": bundle.get("kind", "plain"),
             "format": fmt,
-            "files": [str(f) for f in ([final] if encrypted else files)],
+            "files": [str(final)],
         }
     finally:
         con.close()
@@ -1083,8 +1217,12 @@ def _human(n: int) -> str:
     return "%.1f TB" % value
 
 
-def conversation_text(archive, conv_id: int, limit: int = 0) -> dict:
-    """把一个会话整段取成纯文本，给「复制整段对话」用。"""
+def conversation_text(archive, conv_id: int, limit: int = 0,
+                      since: int = 0, until: int = 0, kinds=None) -> dict:
+    """把一个会话整段取成纯文本，给「复制整段对话」用。
+
+    since / until / kinds 与导出用同一套过滤，方便「只复制这段时间」。
+    """
     archive = Path(archive)
     if not archive.exists():
         return {"ok": False, "error": "归档库不存在"}
@@ -1097,15 +1235,49 @@ def conversation_text(archive, conv_id: int, limit: int = 0) -> dict:
         if not meta:
             return {"ok": False, "error": "会话不存在"}
         name = meta.get("display_name") or meta.get("username") or "会话"
+        flt = {}
+        if int(since or 0):
+            flt["since"] = int(since)
+        if int(until or 0):
+            flt["until"] = int(until)
+        picked = [k for k in (kinds or []) if k in GROUP_SQL or k == "other"]
+        if picked and len(picked) < len(GROUP_LABEL):
+            flt["kinds"] = picked
+        flt = flt or None
         lines = ["%s　%s" % (name, CONV_KIND.get(meta.get("kind"), "会话")), ""]
-        for row in _iter_messages(con, int(conv_id)):
+        total = 0
+        for row in _iter_messages(con, int(conv_id), flt):
             m = _shape(row, names, self_wxid)
             lines.append("[%s] %s" % (m["time_text"][:16], m["sender_name"]))
             lines.append(m["text"])
             lines.append("")
+            total += 1
         text = "\n".join(lines)
         if limit and len(text) > limit:
             text = text[-limit:]
-        return {"ok": True, "text": text, "name": name, "chars": len(text)}
+        return {"ok": True, "text": text, "name": name, "chars": len(text),
+                "count": total}
+    finally:
+        con.close()
+
+
+def count_in_range(archive, conv_id: int = 0, since: int = 0, until: int = 0,
+                   kinds=None) -> dict:
+    """按范围数一下有多少条，界面拿来显示「这一范围有 N 条」。"""
+    archive = Path(archive)
+    if not archive.exists():
+        return {"ok": True, "count": 0}
+    con = sqlite3.connect(str(archive), timeout=30)
+    try:
+        flt = {}
+        if int(since or 0):
+            flt["since"] = int(since)
+        if int(until or 0):
+            flt["until"] = int(until)
+        picked = [k for k in (kinds or []) if k in GROUP_SQL or k == "other"]
+        if picked and len(picked) < len(GROUP_LABEL):
+            flt["kinds"] = picked
+        ids = [int(conv_id)] if conv_id else None
+        return {"ok": True, "count": count_messages(con, ids, flt or None)}
     finally:
         con.close()

@@ -151,12 +151,29 @@ def step_build() -> Path:
     return built
 
 
+def note_subject(note: str) -> str:
+    """从发版说明里取一行当提交标题。
+
+    说明可以是多行 Markdown（Release body 用全文），但提交标题只能有一行，
+    所以要跳过空行、标题行、分隔线，去掉加粗与列表符号。
+    """
+    for line in (note or "").splitlines():
+        text = line.strip()
+        if not text or text.startswith("#") or set(text) <= set("-*_ "):
+            continue
+        text = text.lstrip("-*").replace("**", "").strip()
+        if text:
+            return text[:72]
+    return ""
+
+
 def step_git(version: str, note: str) -> None:
     tag = "v" + version
+    subject = note_subject(note)
     run(["git", "add", "-A"])
     st = run(["git", "status", "--porcelain"]).stdout.strip()
     if st:
-        msg = "%s：%s" % (tag, note) if note else tag
+        msg = "%s：%s" % (tag, subject) if subject else tag
         run(["git", "-c", "core.autocrlf=false", "commit", "-m", msg])
         print("· 已提交：%s" % msg)
     else:
@@ -165,7 +182,7 @@ def step_git(version: str, note: str) -> None:
     if existing:
         print("· 标签 %s 已存在，跳过" % tag)
     else:
-        run(["git", "tag", "-a", tag, "-m", note or tag])
+        run(["git", "tag", "-a", tag, "-m", subject or tag])
         print("· 已打标签 %s" % tag)
     run(["git", "push", "origin", "HEAD"])
     run(["git", "push", "origin", tag], check=False)

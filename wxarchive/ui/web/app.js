@@ -13,6 +13,7 @@
     accounts: [],
     convs: [],
     conv: null,
+    head: null,           // 当前会话的 conversation_head 结果（头部文案用）
     loading: false,
     oldestTime: 0,
     noMore: false,
@@ -20,11 +21,24 @@
     selfWxid: "",
     stats: null,
     exporting: false,
-    x: { scope: "all", fmt: "csv", encrypt: false },
+    x: { scope: "all", fmt: "csv", encrypt: false, compress: "none",
+         range: "all", since: 0, until: 0 },
+    range: { key: "all", since: 0, until: 0 },
+    kinds: null,          // 浏览与导出默认包含的类型（null = 全选）
+    typeStats: [],
+    keysRevealed: false,
+    keys: null,
     lastExport: null,
     scanScope: "auto",     // auto｜full｜drives
     scanDrives: new Set(),
   };
+
+  // 数据类型分组：键必须与后端 export.GROUP_SQL 对齐
+  const TYPE_DEFS = [
+    ["text", "文字"], ["image", "图片"], ["file", "文件"], ["link", "链接"],
+    ["av", "语音视频"], ["sticker", "表情"], ["other", "其他"],
+  ];
+  const ALL_KINDS = TYPE_DEFS.map(([k]) => k);
 
   const STAGE_STEP = { prepare: 1, scan: 1, keys: 2, decrypt: 3, index: 4, done: 5 };
   const SCOPE_HINT = {
@@ -38,6 +52,12 @@
     txt: "纯文本，适合搜索、粘贴，或导入别的笔记软件。",
     json: "结构化数据，每条消息一个对象，方便二次处理。",
   };
+  const COMPRESS_HINT = {
+    none: "只装进一个包，不压缩，打包最快。",
+    zip: "标准 ZIP，比原始文件小三到四倍，双击就能打开。",
+    ultra: "LZMA2 超级压缩，纯文本通常能压到原来的十分之一，需要 7-Zip 或 WinRAR 打开。",
+  };
+  const RANGE_LABEL = { all: "全部时间", 7: "近 7 天", 30: "近 30 天", 365: "近一年", custom: "自定义" };
 
   /* ------------------------------------------------ 小工具 */
   const esc = (s) => String(s == null ? "" : s)
@@ -112,6 +132,60 @@
       el.style.opacity = "0";
       setTimeout(() => el.remove(), 260);
     }, 1600);
+  }
+
+  /* ------------------------------------------------ 类型 / 时间范围 */
+  function dayStart(str) {
+    if (!str) return 0;
+    const [y, m, d] = str.split("-").map(Number);
+    const t = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+    return Number.isFinite(t) ? Math.floor(t / 1000) : 0;
+  }
+
+  function dayEnd(str) {
+    if (!str) return 0;
+    const [y, m, d] = str.split("-").map(Number);
+    const t = new Date(y, m - 1, d, 23, 59, 59, 0).getTime();
+    return Number.isFinite(t) ? Math.floor(t / 1000) : 0;
+  }
+
+  function rangeTimes(key, fromStr, toStr) {
+    if (!key || key === "all") return { since: 0, until: 0 };
+    if (key === "custom") return { since: dayStart(fromStr), until: dayEnd(toStr) };
+    const days = Number(key) || 30;
+    return { since: Math.floor(Date.now() / 1000) - days * 86400, until: 0 };
+  }
+
+  /** 当前勾选的类型；null 表示「全选」交给后端不加条件。 */
+  function selectedKinds() {
+    if (!S.kinds || S.kinds.size === 0 || S.kinds.size === ALL_KINDS.length) return null;
+    return Array.from(S.kinds);
+  }
+
+  function renderTypeChips(box, stats, onChange) {
+    if (!box) return;
+    const counts = new Map((stats || []).map((i) => [i.key, i]));
+    box.innerHTML = TYPE_DEFS.map(([key, label]) => {
+      const on = !S.kinds || S.kinds.has(key);
+      const st = counts.get(key);
+      const n = st ? `<span class="n">${fmtNum(st.count)}</span>` : "";
+      return `<button type="button" class="chip${on ? " is-on" : ""}" data-kind="${key}"` +
+        ` aria-pressed="${on}">${label}${n}</button>`;
+    }).join("");
+
+    $$(".chip", box).forEach((el) => el.addEventListener("click", () => {
+      el.classList.toggle("is-on");
+      el.setAttribute("aria-pressed", String(el.classList.contains("is-on")));
+      let on = $$(".chip", box).filter((x) => x.classList.contains("is-on"));
+      if (!on.length) {
+        el.classList.add("is-on");
+        el.setAttribute("aria-pressed", "true");
+        on = [el];
+        toast("至少留一类数据");
+      }
+      S.kinds = new Set(on.map((x) => x.dataset.kind));
+      if (onChange) onChange(selectedKinds());
+    }));
   }
 
   /* ------------------------------------------------ 通信 */
@@ -403,7 +477,40 @@
     $("#done-warn").textContent = warns.join("　");
 
     $("#btn-enter").disabled = !(r.ok || (r.messages || 0) > 0);
+    loadTypePicker().then(() => refreshRangeCount());
   }
+
+  /* ------------------------------------------------ 类型选择（引导完成页 + 导出页共用） */
+  async function loadTypePicker() {
+    const prefs = await api.prefs_get();
+    if (prefs && prefs.ok && Array.isArray(prefs.prefs.kinds) && prefs.prefs.kinds.length) {
+      S.kinds = new Set(prefs.prefs.kinds.filter((k) => ALL_KINDS.includes(k)));
+      if (!S.kinds.size) S.kinds = null;
+    }
+    const st = await api.type_stats(0);
+    if (st && st.ok) S.typeStats = st.items;
+    if (!S.typeStats.length) {
+      $("#ob-chips").innerHTML = '<span class="t-caption-1 t-secondary">还没有归档数据</span>';
+      $("#x-chips").innerHTML = '<span class="t-caption-1 t-secondary">还没有归档数据</span>';
+      return;
+    }
+    const onChange = () => {
+      api.prefs_set({ kinds: selectedKinds() || ALL_KINDS });
+      if (S.conv) openConv(S.conv.id);
+      refreshExportCount();
+    };
+    renderTypeChips($("#ob-chips"), S.typeStats, onChange);
+    renderTypeChips($("#x-chips"), S.typeStats, onChange);
+  }
+
+  $("#pick-all").addEventListener("click", () => {
+    S.kinds = null;
+    renderTypeChips($("#ob-chips"), S.typeStats);
+    renderTypeChips($("#x-chips"), S.typeStats);
+    api.prefs_set({ kinds: ALL_KINDS });
+    if (S.conv) openConv(S.conv.id);
+    refreshExportCount();
+  });
 
   /* ------------------------------------------------ 事件分发 */
   function handleEvent(ev) {
@@ -474,6 +581,7 @@
     $("#app").classList.remove("hidden");
     await loadStats();
     await loadConvs();
+    await loadTypePicker();
     setView(view || "chats");
   }
 
@@ -547,15 +655,32 @@
     box.classList.add("loading");
 
     const kw = ($("#msg-filter").value || "").trim();
-    const res = await api.messages(id, 0, 60, kw);
+    const r = S.range;
+    const res = await api.messages(id, 0, 60, kw, r.since, r.until, selectedKinds());
     box.classList.remove("loading");
     renderMessages((res && res.ok) ? res.items : [], true);
 
     const head = await api.conversation_head(id);
     if (head && head.ok && head.item) {
+      S.head = head.item;
       $("#chat-sub").textContent =
         `${head.item.kind_label || ""} · ${fmtNum(head.item.msg_count)} 条 · ${head.item.range_text || ""}`;
+      const first = head.item.first_time, last = head.item.last_time;
+      if (first && last) {
+        const iso = (ts) => {
+          const d = new Date(ts * 1000);
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-` +
+            `${String(d.getDate()).padStart(2, "0")}`;
+        };
+        $("#d-from").min = iso(first);
+        $("#d-from").max = iso(last);
+        $("#d-to").min = iso(first);
+        $("#d-to").max = iso(last);
+        if (!$("#d-from").value) $("#d-from").value = iso(first);
+        if (!$("#d-to").value) $("#d-to").value = iso(last);
+      }
     }
+    refreshRangeCount();
     if (window.innerWidth < 900) setView("chats");
   }
 
@@ -674,7 +799,13 @@
 
     if (v !== "chats") document.body.classList.remove("chat-open");
     if (v === "search") setTimeout(() => $("#search-input").focus(), 60);
-    if (v === "export") { renderScopeHint(); renderFmtHint(); }
+    if (v === "export") {
+      renderScopeHint();
+      renderFmtHint();
+      setCompress(S.x.compress || "none");
+      refreshExportCount();
+      loadKeys(S.keysRevealed);
+    }
     if (v === "onboard") prepareOnboard();
     if (v === "settings") { loadSettings(); loadCache(); }
   }
@@ -685,7 +816,9 @@
     if (this.scrollTop > 40) return;
     S.loading = true;
     const kw = ($("#msg-filter").value || "").trim();
-    const res = await api.messages(S.conv.id, S.oldestTime, 60, kw);
+    const r = S.range;
+    const res = await api.messages(S.conv.id, S.oldestTime, 60, kw,
+                                   r.since, r.until, selectedKinds());
     if (res && res.ok && res.items.length) {
       renderMessages(res.items, false);
       if (res.items.length < 60) S.noMore = true;
@@ -700,6 +833,53 @@
     if (S.conv) openConv(S.conv.id);
   }, 320));
 
+  /* ------------------------------------------------ 日期范围条 */
+  function syncChatSub(count) {
+    const el = $("#chat-sub");
+    const h = S.head;
+    if (!el || !h) return;
+    const kind = h.kind_label || "";
+    const all = S.range.key === "all";
+    if (all || count === null || count === undefined) {
+      el.textContent = `${kind} · ${fmtNum(h.msg_count)} 条 · ${h.range_text || ""}`;
+      return;
+    }
+    el.textContent = `${kind} · 共 ${fmtNum(h.msg_count)} 条 · 当前范围 ${fmtNum(count)} 条`;
+  }
+
+  function refreshRangeCount() {
+    const el = $("#range-count");
+    if (!el) return;
+    if (!S.conv) { el.textContent = ""; return; }
+    api.range_count(S.conv.id, S.range.since, S.range.until, selectedKinds())
+      .then((res) => {
+        if (!res || !res.ok) { el.textContent = ""; syncChatSub(null); return; }
+        el.textContent = `${RANGE_LABEL[S.range.key] || "所选范围"} · ${fmtNum(res.count)} 条`;
+        syncChatSub(res.count);
+      });
+  }
+
+  function applyRange(key) {
+    S.range.key = key;
+    $$("#range-chips .chip").forEach((b) =>
+      b.classList.toggle("is-on", b.dataset.range === key));
+    $("#date-custom").classList.toggle("hidden", key !== "custom");
+    const r = rangeTimes(key, $("#d-from").value, $("#d-to").value);
+    S.range.since = r.since;
+    S.range.until = r.until;
+    if (S.conv) openConv(S.conv.id);
+    else refreshRangeCount();
+  }
+
+  $$("#range-chips .chip").forEach((b) =>
+    b.addEventListener("click", () => applyRange(b.dataset.range)));
+
+  ["#d-from", "#d-to"].forEach((sel) => {
+    $(sel).addEventListener("change", () => {
+      if (S.range.key === "custom") applyRange("custom");
+    });
+  });
+
   $("#btn-back").addEventListener("click", () => {
     document.body.classList.remove("chat-open");
   });
@@ -710,7 +890,8 @@
     const btn = $("#btn-copy-conv");
     btn.disabled = true;
     btn.textContent = "整理中…";
-    const res = await api.conversation_text(S.conv.id, 1500000);
+    const res = await api.conversation_text(S.conv.id, 1500000,
+                                            S.range.since, S.range.until, selectedKinds());
     btn.disabled = false;
     btn.textContent = "复制全部";
     if (!res || !res.ok) { toast("复制失败：" + ((res && res.error) || "")); return; }
@@ -777,6 +958,7 @@
     $$("#seg-scope button").forEach((b) =>
       b.setAttribute("aria-pressed", String(b.dataset.scope === S.x.scope)));
     renderScopeHint();
+    refreshExportCount();
   }
 
   function renderScopeHint() {
@@ -818,6 +1000,105 @@
     $("#sw-encrypt").setAttribute("aria-checked", String(S.x.encrypt));
     $("#pwd-box").classList.toggle("hidden", !S.x.encrypt);
     if (S.x.encrypt) setTimeout(() => $("#pwd").focus(), 60);
+  });
+
+  /* ---------- 压缩方式 ---------- */
+  function setCompress(key) {
+    S.x.compress = key;
+    $$("#seg-compress button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.compress === key)));
+    $("#compress-hint").textContent = COMPRESS_HINT[key] || "";
+  }
+
+  $$("#seg-compress button").forEach((b) =>
+    b.addEventListener("click", () => setCompress(b.dataset.compress)));
+
+  /* ---------- 导出页的时间范围 ---------- */
+  function applyExportRange(key) {
+    S.x.range = key;
+    $$("#x-range-chips .chip").forEach((b) =>
+      b.classList.toggle("is-on", b.dataset.range === key));
+    $("#x-date-custom").classList.toggle("hidden", key !== "custom");
+    const r = rangeTimes(key, $("#x-from").value, $("#x-to").value);
+    S.x.since = r.since;
+    S.x.until = r.until;
+    refreshExportCount();
+  }
+
+  $$("#x-range-chips .chip").forEach((b) =>
+    b.addEventListener("click", () => applyExportRange(b.dataset.range)));
+
+  ["#x-from", "#x-to"].forEach((sel) => {
+    $(sel).addEventListener("change", () => {
+      if (S.x.range === "custom") applyExportRange("custom");
+    });
+  });
+
+  let exportCountTimer = null;
+
+  function refreshExportCount() {
+    const hint = $("#x-range-hint");
+    if (!hint) return;
+    if (exportCountTimer) clearTimeout(exportCountTimer);
+    exportCountTimer = setTimeout(async () => {
+      const conv = (S.x.scope === "current" && S.conv) ? S.conv.id : 0;
+      const res = await api.range_count(conv, S.x.since, S.x.until, selectedKinds());
+      const n = (res && res.ok) ? res.count : 0;
+      hint.textContent = `${RANGE_LABEL[S.x.range] || "所选范围"} · ` +
+        `这个范围里有 ${fmtNum(n)} 条消息`;
+    }, 180);
+  }
+
+  /* ---------- 密钥卡 ---------- */
+  async function loadKeys(reveal) {
+    const info = await api.keys_info(!!reveal);
+    S.keys = info;
+    const box = $("#key-detail");
+    if (!info || !info.ok) {
+      $("#key-count").textContent = "未获取";
+      $("#key-wxid").textContent = "—";
+      $("#key-fp").textContent = "—";
+      box.classList.add("hidden");
+      return;
+    }
+    $("#key-count").textContent = info.count ? `${info.count} 把` : "未获取";
+    $("#key-wxid").textContent = info.wxid || "—";
+    const fp = (info.items && info.items[0] && info.items[0].fingerprint) || "";
+    $("#key-fp").textContent = fp ? fp.slice(0, 8) : "—";
+    if (reveal && info.items && info.items.length) {
+      box.classList.remove("hidden");
+      box.innerHTML = info.items.map((it) =>
+        `<div class="k-row"><span class="k-rel">${esc(it.rel)}</span>` +
+        `<span>${esc(it.key)}</span></div>`).join("");
+      $("#btn-key-reveal").textContent = "隐藏明文";
+    } else {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      $("#btn-key-reveal").textContent = "显示明文";
+    }
+  }
+
+  $("#btn-key-reveal").addEventListener("click", () => {
+    S.keysRevealed = !S.keysRevealed;
+    loadKeys(S.keysRevealed);
+    if (S.keysRevealed && S.keys && S.keys.count) {
+      toast(`已显示 ${S.keys.count} 把密钥，别截屏外发`);
+    }
+  });
+
+  $("#btn-key-export").addEventListener("click", async () => {
+    let pwd = "";
+    if (S.x.encrypt) {
+      pwd = $("#pwd").value;
+      if (pwd.length < 6) {
+        toast("密码至少 6 位，先设好再导出密钥");
+        $("#pwd").focus();
+        return;
+      }
+    }
+    const res = await api.keys_export(pwd);
+    if (!res || !res.ok) { toast((res && res.error) || "导出失败"); return; }
+    toast(pwd ? "密钥已加密导出" : "密钥已导出为明文，请妥善保管");
   });
 
   /* ---------- 图片密钥 ---------- */
@@ -900,7 +1181,9 @@
     $("#export-bar").style.width = "0%";
     $("#export-task").textContent = "正在准备…";
 
-    const res = await api.export_start(ids, S.x.fmt, password);
+    const res = await api.export_start(ids, S.x.fmt, password,
+                                       S.x.since, S.x.until, selectedKinds(),
+                                       S.x.compress);
     if (!res || !res.ok) {
       S.exporting = false;
       btn.disabled = false;
@@ -938,8 +1221,15 @@
       `${fmtNum(result.count)} 条消息`,
       `${fmtNum(result.conversations)} 个会话`,
       result.size,
-      result.encrypted ? "已加密（AES-256）" : "明文",
     ];
+    if (result.raw_bytes && result.bytes && result.bytes < result.raw_bytes * 0.98) {
+      bits.push(`压缩到 ${Math.round((result.ratio || 1) * 100)}%`);
+    } else if (result.compress === "zip") {
+      bits.push("标准 ZIP");
+    } else if (result.compress === "ultra") {
+      bits.push("超级压缩");
+    }
+    bits.push(result.encrypted ? "已加密（AES-256）" : "明文");
     $("#result-meta").textContent = bits.join("　·　");
     $("#export-result").classList.remove("hidden");
     $("#export-error").classList.add("hidden");

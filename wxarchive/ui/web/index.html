@@ -148,9 +148,21 @@
             <h2 class="t-title-2">归档完成</h2>
             <p id="done-text" class="ob-lede ob-lede--center"></p>
             <div id="done-counters" class="counters"></div>
+
+            <div class="pick">
+              <div class="pick-head">
+                <span class="t-body">接下来看哪些数据</span>
+                <button type="button" class="link-btn" id="pick-all">全选</button>
+              </div>
+              <p class="form-hint">
+                归档库始终保存全部消息，这里选的只是浏览、搜索和导出时默认包含的类型，随时能改。
+              </p>
+              <div id="ob-chips" class="chips"></div>
+            </div>
+
             <p id="done-warn" class="ob-meta"></p>
             <div class="ob-actions">
-              <button id="btn-enter" class="btn btn--prominent">开始浏览</button>
+              <button id="btn-enter" class="btn btn--prominent">按此范围浏览</button>
               <button id="btn-resync" class="btn btn--tinted">重新同步</button>
             </div>
           </div>
@@ -196,6 +208,21 @@
                 <button class="btn btn--tinted btn--sm" id="btn-export-conv">导出</button>
               </div>
             </header>
+            <div class="date-bar" id="date-bar">
+              <div class="chips chips--sm" id="range-chips">
+                <button type="button" class="chip is-on" data-range="all">全部</button>
+                <button type="button" class="chip" data-range="7">近 7 天</button>
+                <button type="button" class="chip" data-range="30">近 30 天</button>
+                <button type="button" class="chip" data-range="365">近一年</button>
+                <button type="button" class="chip" data-range="custom">自定义</button>
+              </div>
+              <div class="date-custom hidden" id="date-custom">
+                <input type="date" id="d-from" class="field field--sm" aria-label="起始日期">
+                <span class="date-sep">→</span>
+                <input type="date" id="d-to" class="field field--sm" aria-label="结束日期">
+              </div>
+              <span id="range-count" class="t-caption-1 t-secondary"></span>
+            </div>
             <div id="msg-list" class="msg-list"></div>
           </div>
         </div>
@@ -231,6 +258,29 @@
         </div>
 
         <div class="form-group">
+          <div class="form-label">数据类型</div>
+          <div class="chips" id="x-chips"></div>
+          <p class="form-hint" id="x-type-hint">全选时导出全部消息。</p>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">时间范围</div>
+          <div class="chips chips--sm" id="x-range-chips">
+            <button type="button" class="chip is-on" data-range="all">全部</button>
+            <button type="button" class="chip" data-range="7">近 7 天</button>
+            <button type="button" class="chip" data-range="30">近 30 天</button>
+            <button type="button" class="chip" data-range="365">近一年</button>
+            <button type="button" class="chip" data-range="custom">自定义</button>
+          </div>
+          <div class="date-custom hidden" id="x-date-custom">
+            <input type="date" id="x-from" class="field field--sm" aria-label="起始日期">
+            <span class="date-sep">→</span>
+            <input type="date" id="x-to" class="field field--sm" aria-label="结束日期">
+          </div>
+          <p class="form-hint" id="x-range-hint"></p>
+        </div>
+
+        <div class="form-group">
           <div class="form-label">文件格式</div>
           <div class="segmented" id="seg-fmt">
             <button data-fmt="csv" aria-pressed="true">CSV</button>
@@ -239,6 +289,16 @@
             <button data-fmt="json" aria-pressed="false">JSON</button>
           </div>
           <p class="form-hint" id="fmt-hint"></p>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">压缩方式</div>
+          <div class="segmented" id="seg-compress">
+            <button data-compress="none" aria-pressed="true">不压缩</button>
+            <button data-compress="zip" aria-pressed="false">标准 ZIP</button>
+            <button data-compress="ultra" aria-pressed="false">超级压缩</button>
+          </div>
+          <p class="form-hint" id="compress-hint"></p>
         </div>
 
         <div class="form-group">
@@ -265,6 +325,23 @@
             <button class="btn btn--tinted btn--sm" id="btn-imgkey">抓取</button>
           </div>
           <p class="form-hint" id="imgkey-hint">微信 2025 年 8 月后的图片要单独取一次密钥，取的时候请在微信里点开两三张大图。</p>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">密钥</div>
+          <div class="key-card">
+            <div class="key-line"><span>数据库密钥</span><b id="key-count">—</b></div>
+            <div class="key-line"><span>微信账号</span><b id="key-wxid" class="mono">—</b></div>
+            <div class="key-line"><span>指纹</span><b id="key-fp" class="mono">—</b></div>
+            <div id="key-detail" class="key-detail hidden"></div>
+          </div>
+          <div class="key-actions">
+            <button class="btn btn--tinted btn--sm" id="btn-key-reveal">显示明文</button>
+            <button class="btn btn--tinted btn--sm" id="btn-key-export">导出密钥文件</button>
+          </div>
+          <p class="form-hint">
+            密钥能直接解开微信原始数据库，导出后请只放在自己的设备上；可以顺手给密钥包加一道密码。
+          </p>
         </div>
 
         <button class="btn btn--prominent btn--block btn--lg" id="btn-export">开始导出</button>

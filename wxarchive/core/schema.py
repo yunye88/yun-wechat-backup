@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS contact (
     UNIQUE(account_id, username)
 );
 CREATE INDEX IF NOT EXISTS ix_contact_name ON contact(account_id, display_name);
+-- 消息列表要按 sender 回查昵称，没有它就变成每行一次全表扫
+CREATE INDEX IF NOT EXISTS ix_contact_username ON contact(account_id, username);
 
 CREATE TABLE IF NOT EXISTS conversation (
     id             INTEGER PRIMARY KEY,
@@ -94,6 +96,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_msg_server
     ON message(conversation_id, server_id) WHERE server_id IS NOT NULL AND server_id <> '';
 CREATE INDEX IF NOT EXISTS ix_msg_time ON message(conversation_id, create_time);
 CREATE INDEX IF NOT EXISTS ix_msg_sender ON message(sender);
+-- 按数据类型筛选（导出、会话内过滤）要靠它，否则每条筛选都得全表扫
+CREATE INDEX IF NOT EXISTS ix_msg_kind
+    ON message(conversation_id, base_type, sub_type);
 
 CREATE TABLE IF NOT EXISTS attachment (
     id          INTEGER PRIMARY KEY,

@@ -129,6 +129,40 @@ def payload(path, empty=False):
         return {"ok": True, "has_key": True, "running": False, "lines": []}
     if path == "last_report":
         return {"ok": True, "report": None}
+    if path == "prefs_get":
+        return {"ok": True, "prefs": {}}
+    if path == "prefs_set":
+        return {"ok": True, "prefs": {}}
+    if path == "type_stats":
+        # 合计必须等于 stats.messages，否则页面上两处数字对不上
+        items = [("text", "文字", 31204), ("image", "图片", 6830), ("file", "文件", 412),
+                 ("link", "链接", 268), ("av", "语音视频", 1204), ("sticker", "表情", 1860),
+                 ("other", "其他", 902)]
+        return {"ok": True, "total": 42680,
+                "items": [{"key": k, "label": lb, "count": n,
+                           "text": "{:,}".format(n)} for k, lb, n in items]}
+    if path == "range_count":
+        return {"ok": True, "count": 0 if empty else 42680}
+    if path == "keys_info":
+        demo = [("db_storage/message/message_0.db", "9f2c4b7d1e6a8f30c5d2e7b19a4f6c38…4e1a",
+                 "9f2c4b7d1e6a"),
+                ("db_storage/session/session.db", "3b8e1d7a5c09f24e6a8d3b71c9e5f02d…7b6c",
+                 "3b8e1d7a5c09"),
+                ("db_storage/contact/contact.db", "c14a6f290de83b51a7c2f4896d0b3e57…9d20",
+                 "c14a6f290de8")]
+        return {"ok": True, "count": 0 if empty else len(demo),
+                "wxid": "" if empty else SELF, "db_storage": r"D:\xwechat_files\demo\db_storage",
+                "saved_at": ts(0, 10, 40), "revealed": False,
+                "items": [] if empty else [
+                    {"rel": rel, "key": key, "fingerprint": fp, "len": 64}
+                    for rel, key, fp in demo]}
+    if path == "keys_export":
+        return {"ok": True, "path": r"C:\Users\演示\Documents\云微信备份\exports\密钥备份.zip",
+                "kind": "zip", "bytes": 4096, "encrypted": True}
+    if path == "conversation_text":
+        return {"ok": True, "text": "（演示数据，这里放整段会话的纯文本）", "chars": 2864}
+    if path == "export_start":
+        return {"ok": True}
     return {"ok": True}
 
 
@@ -140,16 +174,47 @@ base = srv.start().replace("index.html", "")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 SHOTS = [
-    ("screenshot-boot.png", "#onboard", True),
-    ("screenshot-chats.png", "#chats", False),
-    ("screenshot-chat.png", "#conv=1", False),
-    ("screenshot-export.png", "#export", False),
-    ("screenshot-settings.png", "#settings", False),
+    ("screenshot-boot.png", "#onboard", True, None),
+    ("screenshot-chats.png", "#chats", False, None),
+    ("screenshot-chat.png", "#conv=1", False, None),
+    ("screenshot-export.png", "#export", False, None),
+    ("screenshot-onboard-done.png", "#onboard", False, "done"),
+    ("screenshot-keys.png", "#export", False, "keys"),
+    ("screenshot-settings.png", "#settings", False, None),
 ]
+
+# 扫描完成那一屏平时要点完扫描才出现，这里直接把它摆出来，
+# 类型勾选按 renderTypeChips 生成的同一种结构手写一份。
+PREP_DONE = """
+() => {
+  document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
+  document.querySelector('#view-onboard').classList.remove('hidden');
+  document.querySelectorAll('#view-onboard .stage').forEach(s => s.classList.add('hidden'));
+  const d = document.querySelector('#ob-done');
+  if (d) { d.classList.remove('hidden'); d.style.display = ''; }
+  const box = document.querySelector('#ob-chips');
+  const items = [['文字','31,204'],['图片','6,830'],['文件','412'],['链接','268'],
+                 ['语音视频','1,204'],['表情','1,860'],['其他','902']];
+  if (box) box.innerHTML = items.map(([k, n]) =>
+    `<button type="button" class="chip is-on" aria-pressed="true">${k}<span class="n">${n}</span></button>`
+  ).join('');
+  const done = document.querySelector('#ob-done');
+  if (done) done.scrollIntoView({block: 'end'});
+}
+"""
+
+PREP_KEYS = """
+() => {
+  const card = document.querySelector('.key-card');
+  if (card) card.scrollIntoView({block: 'center'});
+}
+"""
+
+PREPS = {"done": PREP_DONE, "keys": PREP_KEYS}
 
 with sync_playwright() as p:
     b = p.chromium.launch(channel="msedge", headless=True)
-    for name, hash_, empty in SHOTS:
+    for name, hash_, empty, prep in SHOTS:
         ctx = b.new_context(viewport={"width": 1360, "height": 880},
                             device_scale_factor=2,
                             color_scheme="dark", locale="zh-CN")
@@ -169,7 +234,10 @@ with sync_playwright() as p:
         pg.route("**/api/**", make_handler(empty))
         pg.goto(base + "index.html" + hash_, wait_until="load")
         pg.wait_for_selector("#app:not(.hidden)", timeout=15000)
-        pg.wait_for_timeout(1200)
+        pg.wait_for_timeout(1400)
+        if prep and PREPS.get(prep):
+            pg.evaluate(PREPS[prep])
+            pg.wait_for_timeout(900)
         # 2 倍像素截图后降采样回 1360 宽：消掉小字重影，体积不涨
         shot = Image.open(io.BytesIO(pg.screenshot()))
         if shot.size != (1360, 880):
