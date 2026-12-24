@@ -22,9 +22,16 @@
     exporting: false,
     x: { scope: "all", fmt: "csv", encrypt: false },
     lastExport: null,
+    scanScope: "auto",     // auto｜full｜drives
+    scanDrives: new Set(),
   };
 
   const STAGE_STEP = { prepare: 1, scan: 1, keys: 2, decrypt: 3, index: 4, done: 5 };
+  const SCOPE_HINT = {
+    auto: "只查常见安装位置，几秒钟就好",
+    full: "每个盘逐层往下找，盘大的话要几分钟",
+    drives: "只扫你勾选的磁盘",
+  };
   const FMT_HINT = {
     csv: "表格，Excel / WPS / Numbers 双击就能开，一行一条消息。",
     html: "单个网页文件，带排版，适合通读和打印存档。",
@@ -150,6 +157,70 @@
         ? `已有档案：${fmtNum(s.conversations)} 个会话 · ${fmtNum(s.messages)} 条消息`
         : "";
     }
+    updateScopeHint();
+  }
+
+  /* ------------------------------------------------ 扫描范围 */
+  function updateScopeHint() {
+    const hint = $("#scope-hint");
+    if (!hint) return;
+    if (S.scanScope === "drives") {
+      const picked = Array.from(S.scanDrives).sort();
+      hint.textContent = picked.length
+        ? `将扫描 ${picked.join("、")} 盘`
+        : "还没有勾选磁盘，至少选一个";
+    } else {
+      hint.textContent = SCOPE_HINT[S.scanScope] || SCOPE_HINT.auto;
+    }
+  }
+
+  async function renderDrives() {
+    const box = $("#scope-drives");
+    if (!box) return;
+    if (S.scanScope !== "drives") {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    if (box.dataset.ready === "1") return;
+
+    const r = await api.list_drives();
+    const list = (r && r.drives) || [];
+    if (!list.length) {
+      box.innerHTML = '<p class="ob-hint">没有读到磁盘</p>';
+      return;
+    }
+    box.innerHTML = list.map((d) => `
+      <label class="drive">
+        <input type="checkbox" value="${esc(d.letter)}">
+        <span class="drive-k">${esc(d.letter)}:</span>
+        <span class="drive-v">${esc(d.free)} 可用</span>
+      </label>`).join("");
+    box.dataset.ready = "1";
+    $$("input", box).forEach((inp) => {
+      inp.addEventListener("change", () => {
+        if (inp.checked) S.scanDrives.add(inp.value);
+        else S.scanDrives.delete(inp.value);
+        inp.closest(".drive").classList.toggle("is-on", inp.checked);
+        updateScopeHint();
+      });
+    });
+  }
+
+  function bindScope() {
+    $$("#view-onboard .seg-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (S.scanning) return;
+        S.scanScope = btn.dataset.scope || "auto";
+        $$("#view-onboard .seg-item").forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle("is-on", on);
+          b.setAttribute("aria-checked", on ? "true" : "false");
+        });
+        updateScopeHint();
+        renderDrives();
+      });
+    });
   }
 
   function setStep(n) {
@@ -187,24 +258,38 @@
     $("#task-text").textContent = "";
     $("#run-sub").textContent = "";
     setProgress(0);
+    const back = $("#btn-retry");
+    if (back) back.classList.add("hidden");
   }
 
   async function startFlow() {
+    if (S.scanScope === "drives" && !S.scanDrives.size) {
+      setView("onboard");
+      const hint = $("#scope-hint");
+      if (hint) hint.textContent = "先勾选要扫描的磁盘，再点扫描";
+      return;
+    }
     S.scanning = true;
     showStage(runEl);
     resetRun();
     setStep(1);
+    setProgress(3);          // 扫描阶段没有确定进度，给一点色比空环安心
     $("#run-title").textContent = "正在扫描微信数据目录";
-    addLog("开始扫描…");
+    addLog(S.scanScope === "auto" ? "开始扫描常见位置…"
+      : S.scanScope === "full" ? "开始全盘扫描，这一步可能比较久…"
+      : `开始扫描 ${Array.from(S.scanDrives).sort().join("、")} 盘…`);
 
-    const res = await api.scan();
+    const res = await api.scan(S.scanScope, Array.from(S.scanDrives).sort());
     const accounts = (res && res.accounts) || [];
     if (!accounts.length) {
+      S.scanning = false;
       $("#run-title").textContent = "没有找到微信数据";
       $("#run-sub").textContent =
-        "请确认本机装的是微信 4.x，并且至少登录过一次。扫描只在常见安装位置和 D 盘的 xwechat_files 里找。";
+        "请确认本机装的是微信 4.x，并且至少登录过一次。找不到的话，可以在上面换「全盘」或「指定盘」再试一次。";
       addLog("没有找到 xwechat_files", "err");
       setProgress(0);
+      const back = $("#btn-retry");
+      if (back) back.classList.remove("hidden");
       return;
     }
 
@@ -288,6 +373,11 @@
         if (ev.total) {
           $("#task-text").textContent = `${fmtNum(ev.current)}/${fmtNum(ev.total)}　${ev.text || ""}`;
         }
+        break;
+      case "scan_step":
+        $("#task-text").textContent = ev.count
+          ? `已查 ${fmtNum(ev.count)} 个文件夹　${ev.path || ""}`
+          : (ev.path || "正在查找…");
         break;
       case "count":
         if (ev.contacts != null) $("#c-contacts").textContent = fmtNum(ev.contacts);
@@ -520,7 +610,7 @@
     if (v === "search") setTimeout(() => $("#search-input").focus(), 60);
     if (v === "export") { renderScopeHint(); renderFmtHint(); }
     if (v === "onboard") prepareOnboard();
-    if (v === "settings") loadSettings();
+    if (v === "settings") { loadSettings(); loadCache(); }
   }
 
   /* ------------------------------------------------ 上滚加载 */
@@ -884,6 +974,31 @@
 
   $("#btn-open-data").addEventListener("click", () => api.open_data_dir());
 
+  async function loadCache() {
+    const el = $("#cache-size");
+    if (!el) return;
+    const r = await api.cache_info();
+    if (!r || !r.ok) { el.textContent = "—"; return; }
+    el.textContent = r.total ? r.total_text : "空";
+  }
+
+  $("#btn-clear-cache").addEventListener("click", async () => {
+    const btn = $("#btn-clear-cache");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const label = $("#cache-size");
+    if (label) label.textContent = "清理中…";
+    const r = await api.clear_cache();
+    btn.disabled = false;
+    if (!r || !r.ok) {
+      toast("清理失败：" + ((r && r.error) || "未知原因"));
+      if (label) label.textContent = "—";
+      return;
+    }
+    toast(r.freed ? `已释放 ${r.freed_text}` : "没有可清理的内容");
+    await loadCache();
+  });
+
   $("#btn-enter").addEventListener("click", async () => {
     await loadStats();
     await loadConvs();
@@ -897,6 +1012,13 @@
     b.addEventListener("click", () => setView(b.dataset.view)));
 
   $("#btn-scan").addEventListener("click", startFlow);
+  bindScope();
+
+  $("#btn-retry").addEventListener("click", () => {
+    S.scanning = false;
+    showStage(introEl);
+    updateScopeHint();
+  });
 
   /* 快捷键：Ctrl/Cmd + K 直达搜索 */
   window.addEventListener("keydown", (e) => {

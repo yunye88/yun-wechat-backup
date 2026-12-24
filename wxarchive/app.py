@@ -167,6 +167,121 @@ class StaticServer:
             pass
 
 
+def _k32():
+    """配好参数类型的 kernel32，避免 64 位下句柄被截断。"""
+    import ctypes
+    from ctypes import wintypes
+
+    lib = ctypes.WinDLL("kernel32", use_last_error=True)
+    lib.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    lib.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    lib.OpenProcess.restype = wintypes.HANDLE
+    lib.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    lib.TerminateProcess.restype = wintypes.BOOL
+    lib.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    lib.CloseHandle.restype = wintypes.BOOL
+    lib.CloseHandle.argtypes = [wintypes.HANDLE]
+    lib.Process32FirstW.restype = wintypes.BOOL
+    lib.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    lib.Process32NextW.restype = wintypes.BOOL
+    lib.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    return lib
+
+
+def _proc_table() -> dict:
+    """{pid: (ppid, exe 名)}。只在退出时用一次，慢一点没关系。"""
+    if os.name != "nt":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class ENTRY(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    k32 = _k32()
+    try:
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)   # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return {}
+        out: dict = {}
+        try:
+            entry = ENTRY()
+            entry.dwSize = ctypes.sizeof(ENTRY)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                out[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID),
+                                                 entry.szExeFile)
+                entry.dwSize = ctypes.sizeof(ENTRY)
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        return out
+    except Exception:
+        return {}
+
+
+def _terminate(pid: int) -> bool:
+    if os.name != "nt":
+        return False
+    k32 = _k32()
+    handle = k32.OpenProcess(0x0001, False, pid)             # PROCESS_TERMINATE
+    if not handle:
+        return False
+    try:
+        return bool(k32.TerminateProcess(handle, 1))
+    finally:
+        k32.CloseHandle(handle)
+
+
+def reap_children(root_pid: int | None = None) -> int:
+    """把本进程派生出去的东西全部收掉。
+
+    包过 onefile 之后，窗口关了还留着的是这几类：WebView2 的
+    msedgewebview2.exe、抓图片密钥的 `--keyloop` 子进程、以及它们各自的
+    子进程。逐个按父进程链杀掉，只动自己的，不碰用户正在用的 Edge。
+    """
+    if os.name != "nt":
+        return 0
+    root = int(root_pid or os.getpid())
+    me = os.getpid()
+    table = _proc_table()
+    if not table:
+        return 0
+    dead: set[int] = set()
+    for _ in range(8):
+        batch = [pid for pid, (ppid, _name) in table.items()
+                 if pid != me and pid not in dead and (ppid == root or ppid in dead)]
+        if not batch:
+            break
+        for pid in batch:
+            try:
+                _terminate(pid)
+            except Exception:
+                pass
+            dead.add(pid)
+    return len(dead)
+
+
+def logging_shutdown() -> None:
+    """关掉可能还开着的日志句柄，避免文件被占。"""
+    try:
+        import logging
+        logging.shutdown()
+    except Exception:
+        pass
+
+
 def main() -> int:
     try:
         import webview
@@ -190,13 +305,31 @@ def main() -> int:
     if start_view:
         url = "%s#%s" % (url, start_view)
 
+    code = 0
     webview.create_window(APP_TITLE, url=url,
                           width=1360, height=880, min_size=(1080, 680))
     try:
         webview.start(debug=bool(os.environ.get("WXARC_DEBUG")))
+    except SystemExit as exc:
+        code = int(exc.code or 0)
     finally:
         server.stop()
-    return 0
+        try:
+            api.shutdown()
+        except Exception:
+            pass
+        killed = reap_children()
+        if killed and os.environ.get("WXARC_DEBUG"):
+            print("已清理 %d 个残留子进程" % killed, file=sys.stderr)
+    # 退到这里说明窗口已关。用 os._exit 兜底：万一还有非守护线程挂着，
+    # 也不至于让用户在任务管理器里看到一堆同名进程。
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    logging_shutdown()
+    os._exit(code)
 
 
 if __name__ == "__main__":

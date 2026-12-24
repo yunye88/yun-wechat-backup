@@ -90,9 +90,29 @@ class Api:
     # ------------------------------------------------------------------
     # 第一步：扫描
     # ------------------------------------------------------------------
-    def scan(self) -> dict:
-        self._push({"kind": "stage", "key": "scan", "title": "正在查找微信数据目录"})
-        storages = find_storages(deep=True)
+    def scan(self, scope: str = "auto", drives: list | None = None) -> dict:
+        """按范围找微信数据目录。
+
+        scope: auto（常见位置，几秒）｜full（所有盘逐个找，慢）｜drives（指定盘）
+        """
+        scope = (scope or "auto").strip().lower()
+        if scope not in ("auto", "full", "drives"):
+            scope = "auto"
+        roots = [str(d).strip().upper().rstrip(":\\") for d in (drives or []) if str(d).strip()]
+        if scope == "drives" and not roots:
+            scope = "auto"
+
+        label = {"auto": "常见位置", "full": "全盘", "drives": "指定磁盘"}[scope]
+        self._push({"kind": "stage", "key": "scan",
+                    "title": "正在%s查找微信数据目录" % label,
+                    "detail": ("范围：" + "、".join(r + ":" for r in roots)) if roots else ""})
+
+        def on_step(path: str, count: int) -> None:
+            self._push({"kind": "scan_step", "path": path, "count": count})
+
+        storages = find_storages(full=(scope in ("full", "drives")),
+                                 roots=roots if scope == "drives" else None,
+                                 on_step=on_step)
         accounts = []
         for storage in storages:
             for acc in storage.accounts:
@@ -113,8 +133,95 @@ class Api:
                                 (len(accounts), sum(a["db_count"] for a in accounts))})
         else:
             self._push({"kind": "log", "text": "没有找到 xwechat_files，请确认微信 4.x 已登录过"})
-        return {"accounts": accounts, "archive_exists": self.archive.exists(),
+        return {"accounts": accounts, "scope": scope,
+                "archive_exists": self.archive.exists(),
                 "archive_size": human_size(self.archive.stat().st_size) if self.archive.exists() else "0 B"}
+
+    def list_drives(self) -> dict:
+        """给「指定磁盘」用的候选列表。光驱、空读卡器不算。"""
+        out = []
+        if os.name == "nt":
+            import ctypes
+            import shutil
+            import string
+
+            try:
+                k32 = ctypes.WinDLL("kernel32")
+                k32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+                k32.GetDriveTypeW.restype = ctypes.c_uint
+            except Exception:
+                k32 = None
+
+            for letter in string.ascii_uppercase:
+                root = "%s:\\" % letter
+                try:
+                    if not os.path.exists(root):
+                        continue
+                    if k32 and k32.GetDriveTypeW(root) == 5:      # DRIVE_CDROM
+                        continue
+                    usage = shutil.disk_usage(root)
+                except OSError:
+                    continue
+                if usage.total < 1024 ** 3:                      # 太小的多半是虚拟盘
+                    continue
+                out.append({"letter": letter,
+                            "total_bytes": usage.total,
+                            "free_bytes": usage.free,
+                            "total": human_size(usage.total),
+                            "free": human_size(usage.free)})
+        return {"ok": True, "drives": out}
+
+    # 可以被整目录清掉的中间产物（导出结果与归档库不在其中）
+    _CACHE_DIRS = ("_probe", "_test_img", "__pycache__")
+    _CACHE_FILES = ("*.log", "*.tmp", "*.part", "*.bak")
+
+    def _cache_scan(self) -> list:
+        import shutil
+        items = []
+        for name in self._CACHE_DIRS:
+            p = self.home / name
+            if p.is_dir():
+                size = 0
+                for root, _d, files in os.walk(p):
+                    for f in files:
+                        try:
+                            size += os.path.getsize(os.path.join(root, f))
+                        except OSError:
+                            pass
+                items.append({"name": name, "size": size, "size_text": human_size(size), "kind": "dir"})
+        for pat in self._CACHE_FILES:
+            for p in self.home.glob(pat):
+                if p.is_file():
+                    try:
+                        items.append({"name": p.name, "size": p.stat().st_size,
+                                      "size_text": human_size(p.stat().st_size), "kind": "file"})
+                    except OSError:
+                        pass
+        return items
+
+    def cache_info(self) -> dict:
+        items = self._cache_scan()
+        total = sum(i["size"] for i in items)
+        return {"ok": True, "items": items, "total": total, "total_text": human_size(total)}
+
+    def clear_cache(self) -> dict:
+        """只清临时与中间产物；归档库、密钥、导出结果一律不碰。"""
+        import shutil
+        freed, removed = 0, []
+        for item in self._cache_scan():
+            p = self.home / item["name"]
+            try:
+                if item["kind"] == "dir":
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    p.unlink()
+                freed += item["size"]
+                removed.append(item["name"])
+            except OSError:
+                continue
+        self._push({"kind": "log", "text": "清理缓存，释放 %s（%d 项）" %
+                                            (human_size(freed), len(removed))})
+        return {"ok": True, "freed": freed, "freed_text": human_size(freed), "removed": removed}
 
     # ------------------------------------------------------------------
     # 第二到五步：同步
@@ -436,6 +543,14 @@ class Api:
                 proc.terminate()
             except Exception:
                 pass
+        return {"ok": True}
+
+    def shutdown(self) -> dict:
+        """窗口关闭时收尾：停掉后台抓密钥进程，别把它留在后台。"""
+        try:
+            self.keygrab_stop()
+        except Exception:
+            pass
         return {"ok": True}
 
     def conversation_text(self, conv_id: int, limit: int = 0) -> dict:

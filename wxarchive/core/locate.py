@@ -28,6 +28,14 @@ from pathlib import Path
 STORAGE_NAME = "xwechat_files"
 ACCOUNT_RE = re.compile(r"^(?P<wxid>.+?)_(?P<tag>[0-9a-f]{4})$", re.IGNORECASE)
 
+# 全盘遍历时直接跳过的目录：系统目录、回收站、包管理器缓存，都不可能有微信数据
+_SKIP_DIRS = {
+    "windows", "program files", "program files (x86)", "programdata",
+    "$recycle.bin", "system volume information", "recovery", "msocache",
+    "windows.old", "node_modules", ".git", "__pycache__", "appdata",
+    "temp", "tmp", "installer", "packages",
+}
+
 
 @dataclass
 class Account:
@@ -152,10 +160,48 @@ def scan_storage(root: Path, measure_media: bool = False) -> Storage:
     return storage
 
 
-def find_storages(deep: bool = True) -> list[Storage]:
+def _walk_for_storage(root: Path, on_step=None, max_depth: int = 7):
+    """从盘根往下找 `xwechat_files`，命中就收下且不再深入。
+
+    全盘遍历最怕卡在系统目录和权限上，所以跳过一批已知无用的目录，
+    并限制层数（微信一般把它放在盘根或一两层里）。
+    """
+    count = 0
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        count += 1
+        if on_step and count % 200 == 0:
+            on_step(str(cur), count)
+        if depth >= max_depth:
+            continue
+        try:
+            entries = list(os.scandir(cur))
+        except (PermissionError, OSError):
+            continue
+        for e in entries:
+            try:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            low = e.name.lower()
+            if low == STORAGE_NAME:
+                yield Path(e.path)
+                continue
+            if low in _SKIP_DIRS or low.startswith("$"):
+                continue
+            stack.append((Path(e.path), depth + 1))
+
+
+def find_storages(deep: bool = True, roots: list[str] | None = None,
+                  full: bool = False, on_step=None) -> list[Storage]:
     """找到所有 `xwechat_files` 目录。
 
-    deep=True 时先扫已知位置，再按盘根追一层（不递归全盘，太慢）。
+    三种范围：
+      * 默认（full=False, roots=None）—— 先查常见位置，再扫各盘根一层，几秒
+      * full=True —— 每个盘逐个目录找下去，能找到藏在深层的，但慢
+      * roots=["D", "F"] —— 只在这些盘里找，配合 full 用
     """
     seen: set[str] = set()
     found: list[Storage] = []
@@ -165,28 +211,53 @@ def find_storages(deep: bool = True) -> list[Storage]:
         if key in seen or not path.is_dir():
             return
         seen.add(key)
+        if on_step:
+            on_step("统计 %s" % path, 0)
         storage = scan_storage(path)
         if storage.accounts:
             found.append(storage)
 
+    if roots:
+        base_dirs = [Path(r + ":\\") if len(r.rstrip(":\\")) == 1 else Path(r)
+                     for r in roots]
+    else:
+        base_dirs = _drive_roots()
+
+    # 已知位置先查一遍：白捡的，而且是绝大多数人的实际情况
     for cand in _guess_roots():
+        if on_step:
+            on_step(str(cand), 0)
         add(cand)
 
-    if deep:
-        for drive in _drive_roots():
-            for name in (STORAGE_NAME, "WeChat Files", "Tencent"):
-                base = drive / name
-                if not base.is_dir():
-                    continue
-                if name == "Tencent":
-                    for sub in base.glob("*/" + STORAGE_NAME):
-                        add(sub)
-                elif name == STORAGE_NAME:
-                    add(base)
-                else:
-                    # 3.x 目录：只提示，不当作可处理目标
-                    for sub in base.glob("*/Msg"):
-                        pass
+    if not (full or deep):
+        return found
+
+    if full:
+        for base in base_dirs:
+            if not base.is_dir():
+                continue
+            if on_step:
+                on_step(str(base), 0)
+            for hit in _walk_for_storage(base, on_step):
+                add(hit)
+        return found
+
+    for drive in base_dirs:
+        for name in (STORAGE_NAME, "WeChat Files", "Tencent"):
+            base = drive / name
+            if not base.is_dir():
+                continue
+            if on_step:
+                on_step(str(base), 0)
+            if name == "Tencent":
+                for sub in base.glob("*/" + STORAGE_NAME):
+                    add(sub)
+            elif name == STORAGE_NAME:
+                add(base)
+            else:
+                # 3.x 目录：只提示，不当作可处理目标
+                for sub in base.glob("*/Msg"):
+                    pass
     return found
 
 

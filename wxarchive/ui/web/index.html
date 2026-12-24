@@ -70,6 +70,23 @@
               <li><b>可选加密</b>导出时加一道密码，明文不落盘</li>
             </ul>
             <p id="ob-archive" class="ob-meta"></p>
+
+            <div class="scope">
+              <div class="scope-row">
+                <span class="scope-label">扫描范围</span>
+                <div class="seg" role="radiogroup" aria-label="扫描范围">
+                  <button type="button" class="seg-item is-on" data-scope="auto"
+                          role="radio" aria-checked="true">自动</button>
+                  <button type="button" class="seg-item" data-scope="full"
+                          role="radio" aria-checked="false">全盘</button>
+                  <button type="button" class="seg-item" data-scope="drives"
+                          role="radio" aria-checked="false">指定盘</button>
+                </div>
+              </div>
+              <p id="scope-hint" class="ob-hint">只查常见安装位置，几秒钟就好</p>
+              <div id="scope-drives" class="drive-list hidden"></div>
+            </div>
+
             <button id="btn-scan" class="btn btn--prominent btn--lg ob-cta">
               <svg class="ico" aria-hidden="true"><use href="#i-scan"/></svg>
               <span id="btn-scan-text">扫描微信</span>
@@ -106,6 +123,7 @@
               <summary>运行日志</summary>
               <div id="log" class="log"></div>
             </details>
+            <button id="btn-retry" class="btn btn--tinted hidden">换个范围重试</button>
           </div>
 
           <!-- 阶段三：完成 -->
@@ -271,7 +289,14 @@
         <div class="list">
           <button class="list-row" id="btn-resync"><span>重新同步</span><span class="chevron">›</span></button>
           <button class="list-row" id="btn-open-data"><span>打开数据目录</span><span class="chevron">›</span></button>
+          <button class="list-row" id="btn-clear-cache">
+            <span>清理缓存</span>
+            <span class="t-secondary mono" id="cache-size">—</span>
+          </button>
         </div>
+        <p class="footnote t-secondary">
+          缓存指扫描、抓密钥时留下的临时文件。清理不会动归档库、密钥和已导出的文件。
+        </p>
 
         <div class="list-section-header">定时备份</div>
         <div class="list">

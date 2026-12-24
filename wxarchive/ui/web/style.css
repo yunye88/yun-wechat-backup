@@ -143,6 +143,12 @@ h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
 .t-body { font-size: var(--text-body); line-height: 1.45; }
 .t-subhead { font-size: var(--text-subhead); line-height: 1.4; }
 .t-footnote { font-size: var(--text-footnote); line-height: 1.45; color: var(--label-2); }
+.footnote {
+  margin: var(--space-2) var(--space-1) var(--space-4);
+  font-size: var(--text-footnote);
+  line-height: 1.5;
+  color: var(--label-2);
+}
 .t-caption-1 { font-size: var(--text-caption-1); line-height: 1.4; }
 .t-secondary { color: var(--label-2); }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
@@ -374,6 +380,99 @@ button.list-row:hover { background: var(--fill-2); }
   background: var(--accent);
 }
 .points b { color: var(--label); font-weight: 600; }
+
+/* 扫描范围：分段控件 + 磁盘勾选 */
+.scope {
+  width: 100%;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 14px 16px 12px;
+  background: var(--fill-2);
+  border-radius: var(--radius-md);
+}
+.scope-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px;
+}
+.scope-label {
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  color: var(--label);
+}
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--segment-track);
+  border-radius: 9px;
+}
+.seg-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--text-footnote);
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-sheet), color var(--dur-fast) var(--ease-sheet);
+  white-space: nowrap;
+}
+.seg-item:hover { color: var(--label); }
+.seg-item.is-on {
+  background: var(--segment-selected);
+  color: var(--label);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+.seg-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ob-hint {
+  margin: 0;
+  font-size: var(--text-caption-1);
+  line-height: 1.45;
+  color: var(--label-2);
+  text-align: left;
+}
+.drive-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(146px, 1fr));
+  gap: 8px;
+  padding-top: 2px;
+}
+.drive {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--bg-cell);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: var(--text-footnote);
+  color: var(--label-2);
+  transition: background var(--dur-fast) var(--ease-sheet), border-color var(--dur-fast) var(--ease-sheet);
+}
+.drive:hover { background: var(--bg-elevated); }
+.drive.is-on {
+  border-color: var(--accent);
+  color: var(--label);
+}
+.drive input {
+  appearance: none;
+  width: 14px; height: 14px;
+  margin: 0;
+  border-radius: 4px;
+  border: 1.5px solid var(--label-3);
+  flex-shrink: 0;
+}
+.drive input:checked {
+  background-color: var(--accent-fill);
+  border-color: var(--accent-fill);
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6.3 4.8 8.5 9.4 3.7' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 11px;
+}
+.drive-k { font-weight: 600; color: var(--label); font-variant-numeric: tabular-nums; }
+.drive-v { font-size: var(--text-caption-1); color: var(--label-2); }
 
 /* 环形进度 */
 .ring-wrap { position: relative; width: 92px; height: 92px; flex-shrink: 0; }
