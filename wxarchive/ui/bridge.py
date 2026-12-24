@@ -375,6 +375,69 @@ class Api:
         self.exports.mkdir(parents=True, exist_ok=True)
         return {"ok": True, "dir": str(self.exports)}
 
+    # ------------------------------------------------------------------
+    # 图片密钥
+    # ------------------------------------------------------------------
+    def keygrab_status(self) -> dict:
+        """返回是否已有 key、抓取进程是否在跑、日志尾部。"""
+        from ..core import imagekey
+
+        has = imagekey.load_key(self.home) is not None
+        proc = getattr(self, "_keyproc", None)
+        running = bool(proc and proc.poll() is None)
+        lines = []
+        logf = self.home / "keygrab.log"
+        if logf.exists():
+            try:
+                txt = logf.read_text(encoding="utf-8", errors="ignore").strip().splitlines()
+                lines = txt[-6:]
+            except OSError:
+                pass
+        return {"ok": True, "has_key": has, "running": running, "lines": lines}
+
+    def keygrab_start(self) -> dict:
+        """起一个后台子进程常驻扫内存，抓到 key 就写 image_key.txt。"""
+        import subprocess
+        import sys
+
+        from ..core import imagekey
+
+        if imagekey.load_key(self.home) is not None:
+            return {"ok": True, "already": True}
+        proc = getattr(self, "_keyproc", None)
+        if proc and proc.poll() is None:
+            return {"ok": True, "running": True}
+
+        logf = self.home / "keygrab.log"
+        self.home.mkdir(parents=True, exist_ok=True)
+        try:
+            fh = open(logf, "w", encoding="utf-8")
+        except OSError:
+            fh = subprocess.DEVNULL
+
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--keyloop"]
+        else:
+            root = Path(__file__).resolve().parents[2]
+            cmd = [sys.executable, str(root / "run.py"), "--keyloop"]
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self._keyproc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
+                                             creationflags=flags)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "running": True}
+
+    def keygrab_stop(self) -> dict:
+        proc = getattr(self, "_keyproc", None)
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return {"ok": True}
+
     def conversation_text(self, conv_id: int, limit: int = 0) -> dict:
         """整段会话转纯文本，供界面「复制整段对话」。"""
         from ..core.export import conversation_text

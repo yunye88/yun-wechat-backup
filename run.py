@@ -34,6 +34,14 @@ def _open_log(name: str):
 
 def main() -> int:
     argv = sys.argv[1:]
+    if argv and argv[0] == "--keyloop":
+        from wxarchive.core.imagekey import cli_keyloop
+        base = _base_dir()
+        base.mkdir(parents=True, exist_ok=True)
+        return cli_keyloop(str(base))
+    if argv and argv[0] == "--keyscan":
+        from wxarchive.core.imagekey import cli_keyscan
+        return cli_keyscan(str(_base_dir()))
     if argv:
         fh = _open_log("auto_sync.log") if getattr(sys, "frozen", False) else None
         if fh is not None:
@@ -47,6 +55,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     try:
         sys.exit(main())
     except SystemExit:

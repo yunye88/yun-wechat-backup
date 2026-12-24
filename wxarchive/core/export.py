@@ -16,6 +16,7 @@ ZipCrypto，那种加密有已知的明文攻击，不适合放聊天记录。
 from __future__ import annotations
 
 import csv
+import hashlib
 import html
 import json
 import os
@@ -24,6 +25,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from . import media
 from .content import kind_of
 
 APP_NAME = "云微信备份"
@@ -64,9 +66,10 @@ def _sanitize(name: str, limit: int = 40) -> str:
     return (name or "未命名")[:limit]
 
 
-_LINK_TAG = re.compile(r"<wc_custom_link\b([^>]*)>(.*?)</wc_custom_link>", re.S | re.I)
+_LINK_TAG = re.compile(r"<_{0,2}wc_custom_link_{0,2}\b([^>]*)>(.*?)</_{0,2}wc_custom_link_{0,2}>",
+                       re.S | re.I)
 _HREF_ATTR = re.compile(r'href\s*=\s*"([^"]*)"', re.I)
-_ANY_TAG = re.compile(r"</?[A-Za-z][^<>]{0,300}>")
+_ANY_TAG = re.compile(r"</?[_A-Za-z][^<>]{0,400}/?>")
 
 
 def _xml_text(text: str) -> str:
@@ -276,6 +279,12 @@ _HTML_HEAD = """<!doctype html>
   }
 
   /* ---------- 图片 / 视频 ---------- */
+  .photo { line-height: 0; }
+  .photo img {
+    max-width: 260px; height: auto; border-radius: 6px; display: block;
+    box-shadow: 0 1px 3px rgba(0,0,0,.12); cursor: zoom-in;
+  }
+  .photo img:active { transform: scale(.99); }
   .imgcard, .vidcard {
     position: relative; background: #e6e6e6; border-radius: 6px;
     display: flex; align-items: center; justify-content: center;
@@ -569,11 +578,136 @@ def _dur_text(ms) -> str:
     return "%d'%02d\"" % (int(s // 60), int(s % 60))
 
 
-def _bubble_inner(kind: str, content: str, text: str) -> str:
+_ATTACH_ROOT = None
+_DIR_INDEX: dict[str, dict[int, list[Path]]] = {}
+_IMG_DONE: dict[str, str] = {}
+
+
+def _load_image_key(archive: Path) -> bytes | None:
+    """读 data/image_key.txt：16 字符 ASCII 或 32 位 hex。"""
+    p = Path(archive).parent / "image_key.txt"
+    try:
+        s = p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if len(s) == 16:
+        return s.encode("ascii", "ignore")
+    if len(s) == 32:
+        try:
+            return bytes.fromhex(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _attach_root(wxid: str):
+    """定位 <xwechat_files>/<账号>/msg/attach。找不到返回 None。"""
+    global _ATTACH_ROOT
+    if _ATTACH_ROOT is not None:
+        return _ATTACH_ROOT or None
+    _ATTACH_ROOT = ""
+    bases = []
+    for drive in ("C:", "D:", "E:", "F:"):
+        for name in ("xwechat_files",):
+            bases.append(Path(drive) / name)
+    home = Path.home()
+    bases.append(home / "Documents" / "xwechat_files")
+    for base in bases:
+        if not base.is_dir():
+            continue
+        for sub in base.iterdir():
+            if not sub.is_dir():
+                continue
+            if wxid and not sub.name.startswith(wxid):
+                continue
+            att = sub / "msg" / "attach"
+            if att.is_dir():
+                _ATTACH_ROOT = att
+                return att
+    return None
+
+
+def _dir_index(conv_dir: Path) -> dict[int, list[Path]]:
+    key = str(conv_dir)
+    idx = _DIR_INDEX.get(key)
+    if idx is not None:
+        return idx
+    idx = {}
+    if conv_dir.is_dir():
+        for month in conv_dir.iterdir():
+            img = month / "Img"
+            if not img.is_dir():
+                continue
+            try:
+                for f in img.iterdir():
+                    if f.suffix.lower() != ".dat":
+                        continue
+                    stem = f.stem
+                    if stem.endswith("_t") or stem.endswith("_h"):
+                        continue
+                    try:
+                        sz = f.stat().st_size
+                    except OSError:
+                        continue
+                    idx.setdefault(sz, []).append(f)
+            except OSError:
+                continue
+    _DIR_INDEX[key] = idx
+    return idx
+
+
+def _resolve_image(conv_username: str, content: str, assets: Path,
+                   wxid: str, image_key: bytes | None) -> str:
+    """把图片消息对应到本地 .dat，解密后写进 assets，返回相对路径。
+
+    匹配依据：微信 V2 容器比原图大 31 字节（15 头 + 1024 AES + 16 尾），
+    老 XOR 容器与原图等长。
+    """
+    if not conv_username:
+        return ""
+    att = _attach_root(wxid)
+    if not att:
+        return ""
+    m = re.search(r'\slength="(\d+)"', content or "")
+    if not m:
+        return ""
+    L = int(m.group(1))
+    conv_dir = att / hashlib.md5(conv_username.encode()).hexdigest()
+    idx = _dir_index(conv_dir)
+    cands = idx.get(L + 31) or idx.get(L) or []
+    if not cands:
+        return ""
+    assets.mkdir(parents=True, exist_ok=True)
+    for f in cands:
+        cached = _IMG_DONE.get(str(f))
+        if cached is not None:
+            if cached:
+                return "assets/img/" + f.stem + cached
+            continue
+        r = media.decrypt_dat(f, image_key, media.thumb_of(f))
+        if not r:
+            _IMG_DONE[str(f)] = ""
+            continue
+        data, ext = r
+        out = assets / (f.stem + ext)
+        try:
+            out.write_bytes(data)
+        except OSError:
+            _IMG_DONE[str(f)] = ""
+            continue
+        _IMG_DONE[str(f)] = ext
+        return "assets/img/" + f.stem + ext
+    return ""
+
+
+def _bubble_inner(kind: str, content: str, text: str, img_src: str = "") -> str:
     """按消息类型产出气泡内的 HTML。text 是可读摘要（含 [图片] 这类占位）。"""
     c = content or ""
     if kind == "image":
         w, h = _fit(_attr(c, "cdnthumbwidth"), _attr(c, "cdnthumbheight"))
+        if img_src:
+            return ('<div class="photo"><img src="%s" width="%d" height="%d" '
+                    'loading="lazy" alt=""></div>') % (html.escape(img_src), w, h)
         return ('<div class="imgcard" style="width:%dpx;height:%dpx">%s'
                 '<span>%s</span></div>') % (
                     w, h, _svg("image"),
@@ -684,7 +818,7 @@ def _bubble_inner(kind: str, content: str, text: str) -> str:
 
 
 def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
-                self_wxid, account: str, emit):
+                self_wxid, account: str, emit, image_key: bytes | None = None):
     total = sum(convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
     stamp = _fmt_time(time.time())
     done = 0
@@ -743,11 +877,16 @@ def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
                     cls += " cont"
 
                 raw = row["content"] or ""
+                img_src = ""
+                if kind == "image":
+                    img_src = _resolve_image(meta.get("username") or "", raw,
+                                             path.parent / "assets" / "img",
+                                             self_wxid, image_key)
                 if kind == "text" or (row["base_type"] == 1):
                     inner = '<div class="bubble">%s</div>' % (
                         html.escape(m["text"]) or '<div class="placeholder">（空）</div>')
                 else:
-                    inner = _bubble_inner(kind, raw, m["text"])
+                    inner = _bubble_inner(kind, raw, m["text"], img_src)
 
                 nick = ""
                 if is_group and not m["is_self"] and not cont:
@@ -899,7 +1038,8 @@ def run(archive, out_dir, conv_ids=None, fmt="csv", password: str = "",
             count = _write_csv(plain, wanted, con, convs, names, self_wxid, emit)
         elif fmt == "html":
             count = _write_html(plain, title, wanted, con, convs, names,
-                                self_wxid, account, emit)
+                                self_wxid, account, emit,
+                                image_key=_load_image_key(archive))
         elif fmt == "txt":
             count = _write_txt(plain, wanted, con, convs, names, self_wxid,
                                account, emit)

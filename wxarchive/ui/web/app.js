@@ -647,6 +647,58 @@
     if (S.x.encrypt) setTimeout(() => $("#pwd").focus(), 60);
   });
 
+  /* ---------- 图片密钥 ---------- */
+  function renderImgKey(st) {
+    const el = $("#imgkey-state");
+    const btn = $("#btn-imgkey");
+    if (!el) return;
+    if (st && st.has_key) {
+      el.textContent = "已获取 · 新版图片可以正常显示";
+      btn.textContent = "重新抓取";
+      btn.disabled = false;
+    } else if (st && st.running) {
+      el.textContent = "扫描中 · 请在微信里点开两三张大图";
+      btn.textContent = "扫描中…";
+      btn.disabled = true;
+    } else {
+      el.textContent = "未抓取 · 2025-08 之后的图片会显示成占位卡";
+      btn.textContent = "抓取";
+      btn.disabled = false;
+    }
+  }
+
+  async function refreshImgKey() {
+    const st = await api.keygrab_status();
+    renderImgKey(st);
+    return st;
+  }
+
+  let imgKeyTimer = null;
+
+  $("#btn-imgkey").addEventListener("click", async () => {
+    const res = await api.keygrab_start();
+    if (!res || !res.ok) {
+      toast((res && res.error) || "启动失败");
+      return;
+    }
+    if (res.already) {
+      toast("密钥已经在了");
+      refreshImgKey();
+      return;
+    }
+    toast("开始扫描，现在请在微信里点开几张大图");
+    refreshImgKey();
+    if (imgKeyTimer) clearInterval(imgKeyTimer);
+    imgKeyTimer = setInterval(async () => {
+      const st = await refreshImgKey();
+      if (st && st.has_key) {
+        clearInterval(imgKeyTimer);
+        imgKeyTimer = null;
+        toast("密钥已获取");
+      }
+    }, 2500);
+  });
+
   $("#btn-export").addEventListener("click", async () => {
     if (S.exporting) return;
 
@@ -843,6 +895,7 @@
   /* ------------------------------------------------ 启动 */
   window.addEventListener("DOMContentLoaded", async () => {
     connectEvents();
+    refreshImgKey();
     const s = await api.stats();
     if (s && s.ok && s.messages > 0) {
       const target = (location.hash || "").replace("#", "");
