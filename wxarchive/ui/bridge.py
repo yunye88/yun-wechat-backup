@@ -44,18 +44,37 @@ class Api:
         self._exporting = False
         self._last_report: dict = {}
         self._subs: list[queue.Queue] = []
-        self.self_wxid = ""
+        self._wxid = ""
         self.exports = self.home / "exports"
+
+    @property
+    def self_wxid(self) -> str:
+        """当前账号 wxid。第一次用到时从 account 表读，别指望调用方先调 bind()。"""
+        if not self._wxid:
+            con = None
+            try:
+                con = self._con()
+                row = con.execute("SELECT wxid FROM account LIMIT 1").fetchone()
+                if row and row["wxid"]:
+                    self._wxid = row["wxid"]
+            except Exception:
+                pass
+            finally:
+                if con is not None:
+                    try:
+                        con.close()
+                    except Exception:
+                        pass
+        return self._wxid
+
+    @self_wxid.setter
+    def self_wxid(self, value) -> None:
+        self._wxid = value or ""
 
     def bind(self, window=None) -> None:
         """记录当前账号 wxid。window 参数仅为兼容旧调用，可为 None。"""
         self.window = window
-        try:
-            row = self._con().execute("SELECT wxid FROM account LIMIT 1").fetchone()
-            if row:
-                self.self_wxid = row["wxid"]
-        except Exception:
-            pass
+        self.self_wxid = self.self_wxid
 
     # ------------------------------------------------------------------
     # 基础设施
@@ -666,10 +685,105 @@ class Api:
     # ------------------------------------------------------------------
     # 图片密钥
     # ------------------------------------------------------------------
+    def image_of(self, msg_id: int, width: int = 460) -> dict:
+        """把一条图片消息的 .dat 解出来，缩到指定宽度后以 data URL 返回。
+
+        微信 4.2 的 .dat 解密后动辄一两 MB，直接在消息流里塞原图会卡，
+        所以这里统一缩到 width 宽（默认 460）再交给界面。
+        """
+        import base64
+        import io
+
+        cache = getattr(self, "_img_cache", None)
+        if cache is None:
+            cache = self._img_cache = {}
+        ck = (int(msg_id), int(width))
+        if ck in cache:
+            return {"ok": True, "src": cache[ck]}
+        # 磁盘缓存：同一张图缩过一次就落盘，下次开机直接读，首屏不再逐张解
+        tb = self.home / "thumb"
+        for ext, mime0 in ((".jpg", "image/jpeg"), (".png", "image/png")):
+            f = tb / ("%d_%d%s" % (int(msg_id), int(width), ext))
+            if f.exists():
+                try:
+                    raw = f.read_bytes()
+                    src = "data:%s;base64,%s" % (mime0, base64.b64encode(raw).decode())
+                    cache[ck] = src
+                    return {"ok": True, "src": src}
+                except OSError:
+                    pass
+        try:
+            con = self._con()
+            row = con.execute(
+                "SELECT m.content, c.username FROM message m "
+                "JOIN conversation c ON c.id = m.conversation_id WHERE m.id = ?",
+                (int(msg_id),)).fetchone()
+            con.close()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if not row:
+            return {"ok": False, "error": "没有这条消息"}
+
+        from ..core import export as export_mod
+        from ..core import imagekey, media
+
+        info = imagekey.load_meta(self.home) or {}
+        key = imagekey.load_key(self.home)
+        if not key:
+            return {"ok": False, "error": "还没有图片密钥，先去设置里获取",
+                    "need_key": True}
+        xk = info.get("xor_key")
+        cands = export_mod.locate_image(row[1] or "", row[0] or "", self.self_wxid)
+        if not cands:
+            return {"ok": False,
+                    "error": "微信本地没缓存这张图，只在云端，点开看过才会下载"}
+        for f in cands:
+            r = media.decrypt_dat(f, key, media.thumb_of(f),
+                                  int(xk) if isinstance(xk, int) else None)
+            if not r:
+                continue
+            data, ext = r
+            try:
+                from PIL import Image
+                im = Image.open(io.BytesIO(data))
+                if im.width > width:
+                    im = im.resize((width, max(1, round(im.height * width / im.width))),
+                                   Image.LANCZOS)
+                if im.mode not in ("RGB", "RGBA", "L"):
+                    im = im.convert("RGB")
+                buf = io.BytesIO()
+                fmt = "PNG" if ext == ".png" else "JPEG"
+                im.save(buf, format=fmt, quality=82, optimize=True)
+                # PNG 是无损的，缩完有时反而更大（重采样带出新细节），
+                # 超过 120 KB 就改存 JPEG，肉眼几乎看不出差别，体积小一半以上
+                if fmt == "PNG" and len(buf.getvalue()) > 120_000 and im.mode == "RGB":
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=82, optimize=True)
+                    fmt = "JPEG"
+                mime = "image/png" if fmt == "PNG" else "image/jpeg"
+                raw = buf.getvalue()
+                try:
+                    tb.mkdir(parents=True, exist_ok=True)
+                    (tb / ("%d_%d.%s" % (int(msg_id), int(width),
+                                         "png" if fmt == "PNG" else "jpg"))).write_bytes(raw)
+                except OSError:
+                    pass
+                src = "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode())
+            except Exception:
+                # Pillow 打不开（比如 wxgf 容器）就原样给出去，让浏览器自己试
+                mime = "image/png" if ext == ".png" else "image/jpeg"
+                src = "data:%s;base64,%s" % (mime, base64.b64encode(data).decode())
+            if len(cache) > 400:
+                cache.clear()
+            cache[ck] = src
+            return {"ok": True, "src": src}
+        return {"ok": False, "error": "解不开这张图"}
+
     def keygrab_status(self) -> dict:
-        """返回是否已有 key、抓取进程是否在跑、日志尾部。"""
+        """返回是否已有 key、来源、抓取进程是否在跑、日志尾部。"""
         from ..core import imagekey
 
+        meta = imagekey.load_meta(self.home) or {}
         has = imagekey.load_key(self.home) is not None
         proc = getattr(self, "_keyproc", None)
         running = bool(proc and proc.poll() is None)
@@ -681,10 +795,15 @@ class Api:
                 lines = txt[-6:]
             except OSError:
                 pass
-        return {"ok": True, "has_key": has, "running": running, "lines": lines}
+        return {"ok": True, "has_key": has, "running": running, "lines": lines,
+                "source": meta.get("source") or "",
+                "code": meta.get("code"),
+                "xor_key": meta.get("xor_key"),
+                "wxid": meta.get("wxid") or "",
+                "kvcomm": bool(imagekey.kvcomm_codes())}
 
     def keygrab_start(self) -> dict:
-        """起一个后台子进程常驻扫内存，抓到 key 就写 image_key.txt。"""
+        """先试离线派生（4.2+，毫秒级），不行再起后台子进程扫内存（4.0/4.1）。"""
         import subprocess
         import sys
 
@@ -692,6 +811,13 @@ class Api:
 
         if imagekey.load_key(self.home) is not None:
             return {"ok": True, "already": True}
+
+        info = imagekey.derive(self.home, self.self_wxid)
+        if info:
+            imagekey.save_key(self.home, info)
+            return {"ok": True, "done": True, "source": "kvcomm",
+                    "code": info["code"], "xor_key": info["xor_key"]}
+
         proc = getattr(self, "_keyproc", None)
         if proc and proc.poll() is None:
             return {"ok": True, "running": True}

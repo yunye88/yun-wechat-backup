@@ -10,13 +10,14 @@
 两张分辨率细节：2 倍像素渲染后降采样回 1360×880，小字不重影、体积不涨。
 改了界面或加了新视图，重跑一次即可刷新 README 里的图。
 """
+import base64
 import datetime
 import io
 import json
 import sys
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -92,10 +93,40 @@ def messages():
     return out
 
 
+_DEMO_IMG = None
+
+
+def demo_image_data_url(w=460, h=290):
+    """造一张假的「原型截图」当聊天里的图片，README 出图时才不显示占位。"""
+    im = Image.new("RGB", (w, h), (40, 40, 42))
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, w, 40], fill=(52, 52, 54))
+    d.ellipse([14, 13, 26, 25], fill=(255, 95, 86))
+    d.ellipse([32, 13, 44, 25], fill=(255, 189, 46))
+    d.ellipse([50, 13, 62, 25], fill=(39, 201, 63))
+    d.text((76, 15), "chat-prototype-v2.png", fill=(158, 158, 163))
+    y = 66
+    for blk in (150, 220, 190, 240):
+        d.rounded_rectangle([20, y, 20 + blk, y + 30], radius=10, fill=(58, 58, 62))
+        d.rounded_rectangle([w - 20 - blk // 2, y + 6, w - 20, y + 36], radius=10,
+                            fill=(72, 92, 150))
+        y += 54
+    buf = io.BytesIO()
+    im.save(buf, "PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
 def payload(path, empty=False):
+    global _DEMO_IMG
     if path == "about":
         return {"ok": True, "version": __version__, "author": "雲晔",
                 "license": "MIT", "repo": REPO_URL, "wxid": "" if empty else SELF}
+    if path == "image_of":
+        if empty:
+            return {"ok": False, "error": "没有图片"}
+        if not _DEMO_IMG:
+            _DEMO_IMG = demo_image_data_url()
+        return {"ok": True, "src": _DEMO_IMG}
     if path == "stats":
         if empty:
             return {"ok": True, "messages": 0, "conversations": 0, "contacts": 0,

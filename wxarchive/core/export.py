@@ -664,53 +664,81 @@ def _dur_text(ms) -> str:
     return "%d'%02d\"" % (int(s // 60), int(s % 60))
 
 
-_ATTACH_ROOT = None
+_ATTACH_ROOT: dict[str, Path] = {}
 _DIR_INDEX: dict[str, dict[int, list[Path]]] = {}
 _IMG_DONE: dict[str, str] = {}
 
 
-def _load_image_key(archive: Path) -> bytes | None:
-    """读 data/image_key.txt：16 字符 ASCII 或 32 位 hex。"""
-    p = Path(archive).parent / "image_key.txt"
+def _load_image_meta(archive: Path) -> tuple[bytes | None, int | None]:
+    """读 data/image_key.json（或老 txt）：返回 (AES key, XOR key)。"""
+    from . import imagekey
+
+    home = Path(archive).parent
+    info = imagekey.load_meta(home)
+    if info:
+        try:
+            k = bytes.fromhex(info["aes_key"]) if len(info.get("aes_key", "")) == 32 \
+                else str(info.get("aes_key", "")).encode("ascii", "ignore")
+        except ValueError:
+            k = str(info.get("aes_key", "")).encode("ascii", "ignore")
+        xk = info.get("xor_key")
+        return (k if len(k) == 16 else None), (int(xk) if isinstance(xk, int) else None)
+    p = home / "image_key.txt"
     try:
         s = p.read_text(encoding="utf-8").strip()
     except OSError:
-        return None
+        return None, None
     if len(s) == 16:
-        return s.encode("ascii", "ignore")
+        return s.encode("ascii", "ignore"), None
     if len(s) == 32:
         try:
-            return bytes.fromhex(s)
+            return bytes.fromhex(s), None
         except ValueError:
-            return None
-    return None
+            return None, None
+    return None, None
+
+
+def _load_image_key(archive: Path) -> bytes | None:
+    """只要 AES key 时的简便入口。"""
+    return _load_image_meta(archive)[0]
 
 
 def _attach_root(wxid: str):
-    """定位 <xwechat_files>/<账号>/msg/attach。找不到返回 None。"""
-    global _ATTACH_ROOT
-    if _ATTACH_ROOT is not None:
-        return _ATTACH_ROOT or None
-    _ATTACH_ROOT = ""
-    bases = []
-    for drive in ("C:", "D:", "E:", "F:"):
-        for name in ("xwechat_files",):
-            bases.append(Path(drive) / name)
-    home = Path.home()
-    bases.append(home / "Documents" / "xwechat_files")
+    """定位 <xwechat_files>/<账号>/msg/attach。找不到返回 None。
+
+    机器上可能留着好几个账号目录（老号、备份号），所以优先按 wxid 前缀匹配，
+    匹配不上就挑最近有写入的那个，别顺手拿字母序第一个（那是错的账号）。
+    """
+    ck = wxid or ""
+    if ck in _ATTACH_ROOT:
+        return _ATTACH_ROOT[ck] or None
+    bases = [Path(drive) / "xwechat_files" for drive in ("C:", "D:", "E:", "F:")]
+    bases.append(Path.home() / "Documents" / "xwechat_files")
+    best = None
     for base in bases:
         if not base.is_dir():
             continue
-        for sub in base.iterdir():
-            if not sub.is_dir():
+        try:
+            subs = list(base.iterdir())
+        except OSError:
+            continue
+        for sub in subs:
+            if not sub.is_dir() or sub.name in ("all_users", "Backup", "old_backup"):
                 continue
             if wxid and not sub.name.startswith(wxid):
                 continue
             att = sub / "msg" / "attach"
-            if att.is_dir():
-                _ATTACH_ROOT = att
-                return att
-    return None
+            if not att.is_dir():
+                continue
+            try:
+                mt = att.stat().st_mtime
+            except OSError:
+                mt = 0
+            if best is None or mt > best[0]:
+                best = (mt, att)
+    found = best[1] if best else None
+    _ATTACH_ROOT[ck] = found if found else Path()
+    return found
 
 
 def _dir_index(conv_dir: Path) -> dict[int, list[Path]]:
@@ -742,25 +770,43 @@ def _dir_index(conv_dir: Path) -> dict[int, list[Path]]:
     return idx
 
 
-def _resolve_image(conv_username: str, content: str, assets: Path,
-                   wxid: str, image_key: bytes | None) -> str:
-    """把图片消息对应到本地 .dat，解密后写进 assets，返回相对路径。
+def locate_image(conv_username: str, content: str, wxid: str) -> list[Path]:
+    """按图片消息 XML 在本地找 .dat，按可信度排好序返回。
 
-    匹配依据：微信 V2 容器比原图大 31 字节（15 头 + 1024 AES + 16 尾），
-    老 XOR 容器与原图等长。
+    先按 md5 精确找 <md5>.dat（微信就是用 md5 命名文件），
+    找不到再退回老办法：V2 容器比原图大 31 字节（15 头 + 1024 AES + 16 尾）。
     """
     if not conv_username:
-        return ""
+        return []
     att = _attach_root(wxid)
     if not att:
-        return ""
-    m = re.search(r'\slength="(\d+)"', content or "")
-    if not m:
-        return ""
-    L = int(m.group(1))
+        return []
     conv_dir = att / hashlib.md5(conv_username.encode()).hexdigest()
-    idx = _dir_index(conv_dir)
-    cands = idx.get(L + 31) or idx.get(L) or []
+    cands: list[Path] = []
+
+    m_md5 = re.search(r'\smd5="([0-9a-fA-F]{32})"', content or "")
+    if m_md5:
+        md5 = m_md5.group(1).lower()
+        try:
+            cands.extend(sorted(conv_dir.glob("*/Img/%s.dat" % md5), reverse=True))
+        except OSError:
+            pass
+
+    m = re.search(r'\slength="(\d+)"', content or "")
+    if m:
+        L = int(m.group(1))
+        idx = _dir_index(conv_dir)
+        for f in idx.get(L + 31) or idx.get(L) or []:
+            if f not in cands:
+                cands.append(f)
+    return cands
+
+
+def _resolve_image(conv_username: str, content: str, assets: Path,
+                   wxid: str, image_key: bytes | None,
+                   xor_key: int | None = None) -> str:
+    """把图片消息对应到本地 .dat，解密后写进 assets，返回相对路径。"""
+    cands = locate_image(conv_username, content, wxid)
     if not cands:
         return ""
     assets.mkdir(parents=True, exist_ok=True)
@@ -770,7 +816,7 @@ def _resolve_image(conv_username: str, content: str, assets: Path,
             if cached:
                 return "assets/img/" + f.stem + cached
             continue
-        r = media.decrypt_dat(f, image_key, media.thumb_of(f))
+        r = media.decrypt_dat(f, image_key, media.thumb_of(f), xor_key)
         if not r:
             _IMG_DONE[str(f)] = ""
             continue
@@ -905,7 +951,7 @@ def _bubble_inner(kind: str, content: str, text: str, img_src: str = "") -> str:
 
 def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
                 self_wxid, account: str, emit, image_key: bytes | None = None,
-                flt=None):
+                flt=None, image_xor: int | None = None):
     total = count_messages(con, conv_ids, flt) or sum(
         convs.get(c, {}).get("msg_count") or 0 for c in conv_ids)
     stamp = _fmt_time(time.time())
@@ -969,7 +1015,7 @@ def _write_html(path: Path, title: str, conv_ids: list[int], con, convs, names,
                 if kind == "image":
                     img_src = _resolve_image(meta.get("username") or "", raw,
                                              path.parent / (path.stem + "_assets") / "img",
-                                             self_wxid, image_key)
+                                             self_wxid, image_key, image_xor)
                     if img_src:
                         # 图片目录跟着本次导出走，多次导出互不覆盖
                         img_src = path.stem + "_assets/" + img_src.split("assets/", 1)[-1]
@@ -1145,9 +1191,10 @@ def run(archive, out_dir, conv_ids=None, fmt="csv", password: str = "",
         if fmt == "csv":
             count = _write_csv(plain, wanted, con, convs, names, self_wxid, emit, flt)
         elif fmt == "html":
+            key, xk = _load_image_meta(archive)
             count = _write_html(plain, title, wanted, con, convs, names,
                                 self_wxid, account, emit,
-                                image_key=_load_image_key(archive), flt=flt)
+                                image_key=key, flt=flt, image_xor=xk)
         elif fmt == "txt":
             count = _write_txt(plain, wanted, con, convs, names, self_wxid,
                                account, emit, flt)

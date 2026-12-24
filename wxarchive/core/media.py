@@ -3,9 +3,10 @@
 三代格式：
   OLD  : 无 magic，单字节 XOR
   V1   : 07 08 56 31 08 07，AES-ECB(固定 key cfcd208495d565ef) + XOR
-  V2   : 07 08 56 32 08 07，AES-ECB(账户级 key，仅查看图片时驻留内存) + XOR
+  V2   : 07 08 56 32 08 07，AES-ECB(账户级 key) + XOR
 
-V2 的 key 通过 media_key.load_image_key() 读取，缺 key 时返回 None。
+V2 的 key 由 imagekey 模块提供：微信 4.2 起可以从本地 kvcomm 配置离线算出来，
+4.0/4.1 才需要扫进程内存。xor_key 拿得到就直接用，拿不到再从尾部反推。
 """
 from __future__ import annotations
 
@@ -96,33 +97,65 @@ def _dec_v1(raw: bytes) -> bytes | None:
     return out
 
 
-def _dec_v2(raw: bytes, image_key: bytes) -> bytes | None:
+def _unpad(data: bytes) -> bytes:
+    """去掉 PKCS7 补齐；微信 4.2 的密文段就是这个补法。"""
+    if not data:
+        return data
+    pad = data[-1]
+    if 1 <= pad <= 16 and data[-pad:] == bytes([pad]) * pad:
+        return data[:-pad]
+    return data
+
+
+def _dec_v2_once(raw: bytes, image_key: bytes, xor_key=None, pad_to_block=True) -> bytes | None:
     if len(raw) < 15 or len(image_key) != 16:
         return None
     aes_size, xor_size = struct.unpack_from("<II", raw, 6)
     body = raw[15:]
-    if aes_size > len(body):
+    # 头里的 aes_size 是明文长度，密文是按 PKCS7 补到下一个 16 字节边界的；
+    # 少数缩略图 aes_size 为 0，说明整段都在 XOR 尾部里
+    seg_len = 0 if aes_size <= 0 else (
+        ((aes_size // 16) + 1) * 16 if pad_to_block else aes_size)
+    if seg_len > len(body):
         return None
-    aes_seg = body[:aes_size]
-    rest = body[aes_size:]
-    if xor_size + 16 <= len(rest):
-        plain = rest[: len(rest) - xor_size - 16]
-        xor_seg = rest[len(rest) - xor_size - 16: len(rest) - 16]
+    dec = b""
+    if seg_len:
+        try:
+            dec = AES.new(image_key, AES.MODE_ECB).decrypt(body[:seg_len])
+        except ValueError:
+            return None
+        if pad_to_block:
+            dec = _unpad(dec)
+    rest = body[seg_len:]
+    if xor_size and xor_size <= len(rest):
+        plain = rest[: len(rest) - xor_size]
+        tail = rest[len(rest) - xor_size:]
     else:
-        plain = rest
-        xor_seg = b""
-    try:
-        dec = AES.new(image_key, AES.MODE_ECB).decrypt(aes_seg)
-    except ValueError:
-        return None
-    k = xor_key_from_thumb(xor_seg) if xor_seg else None
-    if k is None:
-        k = (xor_seg[-1] ^ 0xFF) if xor_seg else 0
-    return dec + plain + (xor_bytes(xor_seg, k) if xor_seg else b"")
+        plain, tail = rest, b""
+    if tail:
+        k = xor_key
+        if k is None:
+            k = xor_key_from_thumb(tail[-8:])
+        if k is None:
+            k = tail[-1] ^ 0xFF
+        tail = xor_bytes(tail, k & 0xFF)
+    return dec + plain + tail
+
+
+def _dec_v2(raw: bytes, image_key: bytes, xor_key=None) -> bytes | None:
+    """按 4.2 的补齐方式解；个别老样本不补齐，再退一步试一次。"""
+    out = _dec_v2_once(raw, image_key, xor_key, pad_to_block=True)
+    if out and sniff(out):
+        return out
+    alt = _dec_v2_once(raw, image_key, xor_key, pad_to_block=False)
+    if alt and sniff(alt):
+        return alt
+    return out
 
 
 def decrypt_dat(path: Path, image_key: bytes | None = None,
-                thumb_path: Path | None = None) -> tuple[bytes, str] | None:
+                thumb_path: Path | None = None,
+                xor_key: int | None = None) -> tuple[bytes, str] | None:
     """返回 (明文, 扩展名)；无法解密返回 None。"""
     try:
         raw = path.read_bytes()
@@ -134,7 +167,7 @@ def decrypt_dat(path: Path, image_key: bytes | None = None,
     if raw[:6] == SIG_V2:
         if not image_key:
             return None
-        out = _dec_v2(raw, image_key)
+        out = _dec_v2(raw, image_key, xor_key)
     elif raw[:6] == SIG_V1:
         out = _dec_v1(raw)
     else:

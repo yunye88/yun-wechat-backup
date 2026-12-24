@@ -1145,6 +1145,39 @@ body.in-app .tabbar { transform: translateX(-50%) translateY(0); }
 .key-detail .k-rel { color: var(--label-3); flex: 0 0 auto; max-width: 45%; }
 .key-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 
+/* 聊天里的图片气泡 */
+.msg .bubble.img-b {
+  padding: 3px; background: var(--bg-elevated);
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 88px; min-height: 64px;
+}
+.msg .bubble.img-b .img-ph {
+  padding: 6px 10px; font-size: var(--text-caption-1); color: var(--label-3);
+}
+.msg .bubble.img-b img.msg-img {
+  display: block; max-width: 260px; max-height: 320px;
+  border-radius: 10px; cursor: zoom-in; object-fit: cover;
+}
+.msg .bubble.img-b img.msg-img[hidden] { display: none; }
+
+.lightbox {
+  position: fixed; inset: 0; z-index: 90;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.82); padding: 4vmin;
+}
+.lightbox.on { display: flex; }
+.lightbox img {
+  max-width: 92vw; max-height: 88vh; border-radius: var(--radius-md);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+.lightbox .lb-close {
+  position: absolute; top: 18px; right: 22px;
+  width: 36px; height: 36px; border-radius: 50%;
+  border: 0; cursor: pointer; font-size: 22px; line-height: 1;
+  color: var(--label); background: var(--bg-elevated);
+}
+.lightbox .lb-close:hover { filter: brightness(1.15); }
+
 /* 打印 */
 @media print {
   .sidebar, .tabbar, .chat-head { display: none; }

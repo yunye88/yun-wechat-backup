@@ -738,6 +738,103 @@
 
   const SYSTEM_KINDS = ["system", "friend_request"];
 
+  /* 图片消息：滚到眼前再解密，点一下看大图。
+     观察的是气泡而不是 img——img 还没加载时是 hidden 的，
+     display:none 的元素不会被 IntersectionObserver 判为可见。 */
+  const imgObserver = ("IntersectionObserver" in window)
+    ? new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (!e.isIntersecting) return;
+        imgObserver.unobserve(e.target);
+        loadImage(e.target);
+      });
+    }, { root: $("#msg-list"), rootMargin: "400px 0px" })
+    : null;
+
+  /* 图片解密是 CPU 活，一次只放 3 个并发，剩下的排队，
+     否则首屏十几张图会互相抢线程，连带把消息列表的其它请求拖慢 */
+  let imgLoading = 0;
+  const imgQueue = [];
+  function pumpImgQueue() {
+    while (imgLoading < 3 && imgQueue.length) {
+      const b = imgQueue.shift();
+      imgLoading++;
+      loadImageNow(b).finally(() => { imgLoading--; pumpImgQueue(); });
+    }
+  }
+
+  function loadImage(bubble) {
+    const img = bubble.querySelector && bubble.querySelector("img.msg-img");
+    if (!img || img.dataset.loaded) return;
+    img.dataset.loaded = "1";
+    imgQueue.push(bubble);
+    pumpImgQueue();
+  }
+
+  async function loadImageNow(bubble) {
+    const img0 = bubble.querySelector && bubble.querySelector("img.msg-img");
+    if (!img0) return;
+    const mid = img0.dataset.mid;
+    const res = await api.image_of(Number(mid), 460);
+    // 等待期间列表可能整体重绘过，按 mid 找回当前 DOM 节点，别再写进已经废弃的气泡
+    const live = document.querySelector(`#msg-list img.msg-img[data-mid="${mid}"]`) || img0;
+    const liveBubble = live.closest(".bubble") || bubble;
+    const ph = liveBubble.querySelector(".img-ph");
+    live.dataset.loaded = "1";
+    if (res && res.ok && res.src) {
+      live.src = res.src;
+      live.hidden = false;
+      if (ph) ph.remove();
+    } else if (ph) {
+      ph.textContent = (res && res.error) || "图片打不开";
+    }
+  }
+
+  function hookImage(el) {
+    const img = el.querySelector("img.msg-img");
+    if (!img) return;
+    const bubbleEl = img.closest(".bubble") || img;
+    img.addEventListener("click", () => openLightbox(img.src, img.dataset.mid));
+    if (imgObserver) imgObserver.observe(bubbleEl);
+    else loadImage(bubbleEl);
+  }
+
+  /* 拿到密钥后，把已经渲染出来的图片占位重新拉一遍 */
+  function refreshMessagesIfImage() {
+    $$("#msg-list .bubble.img-b").forEach((b) => {
+      const img = b.querySelector("img.msg-img");
+      if (!img || img.hidden) {
+        if (img) delete img.dataset.loaded;
+        loadImage(b);
+      }
+    });
+  }
+
+  function openLightbox(src, mid) {
+    let box = $("#lightbox");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "lightbox";
+      box.className = "lightbox";
+      box.innerHTML = '<img alt="图片"><button class="lb-close" aria-label="关闭">&#215;</button>';
+      document.body.appendChild(box);
+      box.addEventListener("click", (e) => {
+        if (e.target === box || e.target.classList.contains("lb-close")) {
+          box.classList.remove("on");
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") box.classList.remove("on");
+      });
+    }
+    const big = box.querySelector("img");
+    big.src = src;
+    box.classList.add("on");
+    api.image_of(Number(mid), 1600).then((res) => {
+      if (res && res.ok && res.src && box.classList.contains("on")) big.src = res.src;
+    });
+  }
+
   function bubble(m, cont, isLast) {
     if (SYSTEM_KINDS.includes(m.kind)) {
       const row = document.createElement("div");
@@ -752,17 +849,22 @@
     const isPh = m.kind !== "text";
     const who = (m.is_self || cont) ? ""
       : `<div class="who">${esc(m.sender_name || m.sender || "")}</div>`;
+    const isImg = m.kind === "image";
 
     el.innerHTML = `
       <div class="av">${initial(m.sender_name || m.sender || "?")}</div>
       <div class="wrap">
         ${who}
-        <div class="bubble${isPh ? " ph" : ""}">${esc(m.text || "（空）")}</div>
+        ${isImg
+          ? `<div class="bubble img-b"><img class="msg-img" data-mid="${m.id}" alt="图片" loading="lazy" hidden><span class="img-ph">图片</span></div>`
+          : `<div class="bubble${isPh ? " ph" : ""}">${esc(m.text || "（空）")}</div>`}
         ${isLast ? `<div class="mtime">${hhmm(m.time)}</div>` : ""}
       </div>
       <button class="copy-btn" title="复制这条消息" aria-label="复制这条消息">
         <svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>
       </button>`;
+
+    if (isImg) hookImage(el);
 
     const btn = el.querySelector(".copy-btn");
     btn.addEventListener("click", async (e) => {
@@ -1107,16 +1209,20 @@
     const btn = $("#btn-imgkey");
     if (!el) return;
     if (st && st.has_key) {
-      el.textContent = "已获取 · 新版图片可以正常显示";
-      btn.textContent = "重新抓取";
+      el.textContent = st.source === "kvcomm"
+        ? `已获取 · 来自微信 kvcomm（code ${st.code ?? "—"}）`
+        : "已获取 · 内存扫描";
+      btn.textContent = "重新获取";
       btn.disabled = false;
     } else if (st && st.running) {
       el.textContent = "扫描中 · 请在微信里点开两三张大图";
       btn.textContent = "扫描中…";
       btn.disabled = true;
     } else {
-      el.textContent = "未抓取 · 2025-08 之后的图片会显示成占位卡";
-      btn.textContent = "抓取";
+      el.textContent = (st && st.kvcomm)
+        ? "未获取 · 点一下就能从微信配置里算出来"
+        : "未获取 · 新版图片会显示成占位卡";
+      btn.textContent = "获取";
       btn.disabled = false;
     }
   }
@@ -1140,6 +1246,12 @@
       refreshImgKey();
       return;
     }
+    if (res.done) {
+      toast(`图片密钥已获取（code ${res.code}），聊天里的图片能看了`);
+      refreshImgKey();
+      refreshMessagesIfImage();
+      return;
+    }
     toast("开始扫描，现在请在微信里点开几张大图");
     refreshImgKey();
     if (imgKeyTimer) clearInterval(imgKeyTimer);
@@ -1149,6 +1261,7 @@
         clearInterval(imgKeyTimer);
         imgKeyTimer = null;
         toast("密钥已获取");
+        refreshMessagesIfImage();
       }
     }, 2500);
   });

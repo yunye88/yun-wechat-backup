@@ -103,11 +103,23 @@ with sync_playwright() as p:
     check("头部显示总条数", "共" in sub_all or "条" in sub_all, sub_all.strip()[:50])
 
     pg2.click("#range-chips .chip[data-range='30']")
-    pg2.wait_for_timeout(6000)
-    rc = pg2.inner_text("#range-count")
+    # 图片解密会占 CPU，切换范围后计数可能几十秒才回来，这里轮询等而不是死等
+    rc = ""
+    for _ in range(40):
+        pg2.wait_for_timeout(500)
+        rc = pg2.inner_text("#range-count")
+        if "近 30 天" in rc:
+            break
     sub_30 = pg2.inner_text("#chat-sub")
     check("近 30 天计数", "近 30 天" in rc, rc.strip())
-    check("头部跟着切到当前范围", "当前范围" in sub_30, sub_30.strip()[:60])
+    sub_ok = "当前范围" in sub_30
+    for _ in range(20):
+        if sub_ok:
+            break
+        pg2.wait_for_timeout(500)
+        sub_30 = pg2.inner_text("#chat-sub")
+        sub_ok = "当前范围" in sub_30
+    check("头部跟着切到当前范围", sub_ok, sub_30.strip()[:60])
 
     pg2.click("#range-chips .chip[data-range='custom']")
     pg2.wait_for_timeout(600)
