@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -118,6 +119,7 @@ def gh_api(token, method, path, payload=None, proxy=""):
 
 
 def upload_asset(token, upload_url: str, file: Path, proxy=""):
+    """GitHub 对非 ASCII 的附件名会回退成 default.exe，所以统一用英文名上传。"""
     upload_url = upload_url.split("{")[0]
     data = file.read_bytes()
     req = urllib.request.Request("%s?name=%s" % (upload_url, urllib.parse.quote(file.name)),
@@ -127,6 +129,10 @@ def upload_asset(token, upload_url: str, file: Path, proxy=""):
     req.add_header("User-Agent", "yun-wechat-backup-release")
     with opener_for(proxy).open(req, timeout=600) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def asset_name(version: str) -> str:
+    return "yun-wechat-backup-%s-windows-x64.exe" % version
 
 
 # ----------------------------------------------------------------- 步骤
@@ -174,8 +180,9 @@ def step_release(version: str, note: str, exe: Path | None) -> None:
     owner, repo = remote_repo()
     proxy = git_proxy()
     tag = "v" + version
+    name = asset_name(version)
     body = (note or "") + "\n\n---\n\n"
-    body += "Windows 10/11 单文件程序，下载 `%s` 双击即可，不需要装 Python。\n" % EXE_NAME
+    body += "Windows 10/11 单文件程序，下载 `%s` 双击即可，不需要装 Python。\n" % name
     body += "仓库不含任何微信数据，安装后由程序在本机自行扫描。\n"
     payload = {"tag_name": tag, "name": "%s %s" % ("云微信备份", tag),
                "body": body, "draft": False, "prerelease": False}
@@ -194,9 +201,22 @@ def step_release(version: str, note: str, exe: Path | None) -> None:
     if not exe or not Path(exe).exists():
         print("· 没有 exe，跳过上传")
         return
-    print("· 上传 %s（%.1f MB）…" % (Path(exe).name, Path(exe).stat().st_size / 1048576))
+
+    # 清掉早先误传上去的附件（比如名字被吞成 default.exe 的那种）
+    for a in rel.get("assets", []):
+        if a["name"] != name:
+            try:
+                gh_api(token, "DELETE",
+                       "/repos/%s/%s/releases/assets/%d" % (owner, repo, a["id"]), proxy=proxy)
+                print("· 删掉旧附件 %s" % a["name"])
+            except urllib.error.HTTPError:
+                pass
+
+    staged = Path(tempfile.gettempdir()) / name
+    shutil.copy2(exe, staged)
+    print("· 上传 %s（%.1f MB）…" % (name, staged.stat().st_size / 1048576))
     try:
-        upload_asset(token, rel["upload_url"], Path(exe), proxy)
+        upload_asset(token, rel["upload_url"], staged, proxy)
         print("· 上传完成：%s" % rel.get("html_url", ""))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300]
@@ -204,6 +224,11 @@ def step_release(version: str, note: str, exe: Path | None) -> None:
             print("· 同名文件已存在，跳过上传")
         else:
             print("！上传失败 %s：%s" % (exc.code, detail))
+    finally:
+        try:
+            staged.unlink()
+        except OSError:
+            pass
 
 
 def main() -> int:
